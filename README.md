@@ -10,11 +10,11 @@ This repository is adapted from [zju-literature-downloader](https://github.com/b
 
 In the author's view, ZJU is one of the best universities there is. She and her peers also agree that Hangzhou is far more livable than Beijing.
 
-## Current version v5.0.0
+## Current version v5.1.0
 
-[SKILL-v5](SKILL-v5/) looks up Tsinghua Alma holdings and coverage before choosing services. It preflights selected platforms in parallel, verifies one PDF per platform before batch work, and retries alternate authorized routes independently. Queue wait is excluded from each paper's 120-second active budget. Stopping the proxy preserves login and unresolved tabs.
+[SKILL-v5.1](SKILL-v5.1/) releases each provider independently after preflight and PDF verification. Serialized Alma handoffs, bounded task tabs, JSTOR download observation and local route statistics reduce interference. Title, author and year can establish identity when a DOI is absent. Tesseract is optional for scanned pages.
 
-Requires Node.js 22+, Python 3, PyMuPDF and a signed-in Chrome session. See [queue usage](SKILL-v5/README.md), [operating instructions](SKILL-v5/SKILL.md) and [field evidence](SKILL-v5/lessons.md). Older performance tables below describe earlier releases.
+See [usage](SKILL-v5.1/README.md) and [instructions](SKILL-v5.1/SKILL.md). Earlier versions remain available for comparison.
 
 ## How it works
 
@@ -46,7 +46,8 @@ Shuimu Scholar Search / Alma resolver  →  publisher page  →  PDF download
 ├── SKILL-v4/     fixed strategies, 120 s, batch reconciliation     previous release, frozen
 ├── SKILL-v4.1/   ScienceDirect direct links, tab cleanup           previous release, frozen
 ├── SKILL-v4.2/   mandatory warmup gate + session discipline        frozen
-├── SKILL-v5/    Alma routing and parallel preflight               canonical
+├── SKILL-v5/    Alma routing and parallel preflight               frozen
+├── SKILL-v5.1/  Independent platform queues and verification     canonical
 ├── TEST/         test checklists and field reports
 ├── sync.sh       installs the canonical version into AI tool skill directories
 ├── README.md
@@ -57,7 +58,8 @@ Shuimu Scholar Search / Alma resolver  →  publisher page  →  PDF download
 
 | Version | Tag | Directory | Key feature | Status |
 |---|---|---|---|---|
-| v5.0.0 | `v5.0.0` | `SKILL-v5/` | Alma-first routing, parallel preflight and isolated retries | **canonical** |
+| v5.1.0 | `v5.1.0` | `SKILL-v5.1/` | Independent queues, download tracking and verification | **canonical** |
+| v5.0.0 | `v5.0.0` | `SKILL-v5/` | Alma-first routing, parallel preflight and isolated retries | superseded |
 | v4.2.0 | `v4.2.0` | `SKILL-v4.2/` | Mandatory warmup gate (batch waits for warmup + canary), optional all-databases pre-flight, session-discipline section (hard gates, checklist, token economy) | superseded |
 | v4.1.0 | `v4.1.0` | `SKILL-v4.1/` | ScienceDirect direct PDF links, one tab per paper, tab cleanup after saving | superseded |
 | v4.0.1 | `v4.0.1` | `SKILL-v4/` | Checks for a newer release once per session and asks before upgrading | superseded |
@@ -129,7 +131,7 @@ The changes:
 
 ```bash
 # Current version
-cd SKILL-v5 && node start.js
+cd SKILL-v5.1 && node start.js
 
 # Any frozen version starts the same way
 cd SKILL-v3.4 && node start.js
@@ -141,7 +143,7 @@ Each `SKILL-vX/` directory has its own README.md and SKILL.md.
 
 ```bash
 ./sync.sh          # dry run
-./sync.sh --apply  # copy SKILL-v5 into the current skill paths
+./sync.sh --apply  # copy SKILL-v5.1 into the current skill paths
 ```
 
 `sync.sh` installs the canonical version into existing skill directories, including Codex account installs. Legacy versions are left alone unless you pass `--include-legacy`.
@@ -150,6 +152,7 @@ Each `SKILL-vX/` directory has its own README.md and SKILL.md.
 
 Tagged versions with changelogs live under [Releases](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases):
 
+- [`v5.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v5.1.0)
 - [`v5.0.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v5.0.0)
 - [`v4.2.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.2.0)
 - [`v4.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.1.0): ScienceDirect direct links, per-paper tab cleanup

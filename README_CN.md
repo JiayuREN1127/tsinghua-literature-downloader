@@ -10,11 +10,11 @@
 
 在作者看来，ZJU 是最好的大学之一。她和同行们也一致认为，杭州比北京宜居得多。
 
-## 当前版本 v5.0.0
+## 当前版本 v5.1.0
 
-[SKILL-v5](SKILL-v5/) 默认从清华 Alma 查询馆藏与年份，按可用平台并行预热。每个平台先核验一篇 PDF，再批量加载文章。单篇失败时自动尝试其他授权入口，排队不消耗单篇的 120 秒预算。代理退出保留登录和待处理页面。
+[SKILL-v5.1](SKILL-v5.1/) 按平台独立预热与放行。清华馆藏认证跳转串行执行，文章页并行加载。JSTOR 会在导航前监控下载。缺少 DOI 时可按完整标题、作者和年份核验。扫描件可使用本地 Tesseract。
 
-需要 Node.js 22+、Python 3、PyMuPDF 及已登录的 Chrome。参阅[队列输入和运行说明](SKILL-v5/README.md)、[执行规则](SKILL-v5/SKILL.md)和[实测记录](SKILL-v5/lessons.md)。下方旧版本的性能数据仅用于历史比较。
+详见[使用说明](SKILL-v5.1/README.md)和[执行规则](SKILL-v5.1/SKILL.md)。v5.0.0 及更早版本保留供对照。
 
 ## 工作方式
 
@@ -46,7 +46,8 @@
 ├── SKILL-v4/    固定策略、120 秒、批末核对                 上一版，冻结
 ├── SKILL-v4.1/  ScienceDirect 直链，逐篇关 tab             上一版，冻结
 ├── SKILL-v4.2/  强制预热关卡 + 会话纪律                    历史版
-├── SKILL-v5/    清华馆藏优先，并行预热与自动切换入口       当前版
+├── SKILL-v5/    清华馆藏优先，并行预热与自动切换入口       历史版
+├── SKILL-v5.1/  独立队列和分级核验   当前版
 ├── TEST/        测试清单和实测报告
 ├── sync.sh      把当前版同步到各 AI 工具的 skill 目录
 ├── README.md
@@ -57,7 +58,8 @@
 
 | 版本 | Tag | 目录 | 主要变化 | 状态 |
 |---|---|---|---|---|
-| v5.0.0 | `v5.0.0` | `SKILL-v5/` | 馆藏优先、并行预热、失败隔离与自动切换 | **当前版** |
+| v5.1.0 | `v5.1.0` | `SKILL-v5.1/` | 独立队列、下载监控、分级核验 | **当前版** |
+| v5.0.0 | `v5.0.0` | `SKILL-v5/` | 馆藏优先、并行预热、失败隔离与自动切换 | 历史版 |
 | v4.2.0 | `v4.2.0` | `SKILL-v4.2/` | 强制预热关卡（warmup + canary 都通过才开批量），可选全库 pre-flight，会话纪律段（硬关卡、检查清单、token 纪律） | 历史版 |
 | v4.1.0 | `v4.1.0` | `SKILL-v4.1/` | ScienceDirect 走 PDF 直链，每篇一个 tab，存好后关闭 | 上一版 |
 | v4.0.1 | `v4.0.1` | `SKILL-v4/` | 每次 session 开始检查新版本，升级前先问用户 | 上一版 |
@@ -129,7 +131,7 @@
 
 ```bash
 # 当前版
-cd SKILL-v5 && node start.js
+cd SKILL-v5.1 && node start.js
 
 # 任何冻结版也这样启动
 cd SKILL-v3.4 && node start.js
@@ -141,7 +143,7 @@ cd SKILL-v3.4 && node start.js
 
 ```bash
 ./sync.sh          # 试运行
-./sync.sh --apply  # 把 SKILL-v5 复制到当前的 skill 目录
+./sync.sh --apply  # 把 SKILL-v5.1 复制到当前的 skill 目录
 ```
 
 `sync.sh` 把当前版装进已有的 skill 目录，包括各 Codex 账号下的安装。历史版不动，除非传 `--include-legacy`。
@@ -150,6 +152,7 @@ cd SKILL-v3.4 && node start.js
 
 带 changelog 的 tag 都在 [Releases](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases) 里：
 
+- [`v5.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v5.1.0)
 - [`v5.0.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v5.0.0)
 - [`v4.2.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.2.0)
 - [`v4.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.1.0)：ScienceDirect 直链，逐篇关 tab

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [Unix-only] Sync canonical skill to local AI tool directories.
 #
-# v5 (SKILL-v5/) is the CURRENT CANONICAL version.
+# v5.1 (SKILL-v5.1/) is the CURRENT CANONICAL version.
 # It installs to the default path (tsinghua-literature-downloader).
 # Legacy versions install with versioned suffixes.
 #
@@ -13,8 +13,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 
-# --- Canonical (v5) ---
-CANONICAL_SRC="$REPO_ROOT/SKILL-v5"
+# --- Canonical (v5.1) ---
+CANONICAL_SRC="$REPO_ROOT/SKILL-v5.1"
 CANONICAL_TARGETS=(
   "$HOME/.claude/skills/tsinghua-literature-downloader"
   "$HOME/.agents/skills/tsinghua-literature-downloader"
@@ -65,8 +65,10 @@ sync_dir() {
   local src="$1" dst="$2" label="$3"
   local args=(-ac --stats)
   # Preserve the installed skill files only. Downloads and unrelated local files stay put.
-  if $APPLY && [[ -f "$dst/SKILL.md" ]] && grep -q 'version: "4.2.0"' "$dst/SKILL.md"; then
-    local backup="$(dirname "$(dirname "$dst")")/skill-backups/tsinghua-literature-downloader-v4.2"
+  if $APPLY && [[ -f "$dst/SKILL.md" ]] && grep -Eq 'version: "(4[.]2[.]0|5[.]0[.]0)"' "$dst/SKILL.md"; then
+    local previous="4.2"
+    if grep -q 'version: "5.0.0"' "$dst/SKILL.md"; then previous="5.0"; fi
+    local backup="$(dirname "$(dirname "$dst")")/skill-backups/tsinghua-literature-downloader-v$previous"
     if [[ ! -e "$backup" ]]; then
       mkdir -p "$backup"
       (cd "$src" && find . -type f ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store') |
@@ -97,12 +99,12 @@ sync_dir() {
 
 echo "=========================================="
 echo " tsinghua-literature-downloader sync"
-echo " canonical: SKILL-v5 (Alma-first queue and parallel preflight)"
+echo " canonical: SKILL-v5.1 (independent platform queues)"
 echo " mode: $( $APPLY && echo 'APPLY' || echo 'DRY RUN (pass --apply to apply)' )"
 echo "=========================================="
 echo ""
 
-echo "--- canonical (SKILL-v5) → default path ---"
+echo "--- canonical (SKILL-v5.1) → default path ---"
 seen=()
 for t in "${CANONICAL_TARGETS[@]}"; do
   real="$t"

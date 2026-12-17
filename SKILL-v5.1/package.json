@@ -1,0 +1,13 @@
+{
+  "name": "tsinghua-literature-downloader",
+  "version": "5.1.0",
+  "description": "Independent institutional PDF queues with bounded tabs, download tracking and evidence-based verification",
+  "type": "module",
+  "scripts": {
+    "start": "node start.js",
+    "probe": "node scripts/probe.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "queue": "node scripts/download-queue.mjs"
+  },
+  "license": "MIT"
+}
