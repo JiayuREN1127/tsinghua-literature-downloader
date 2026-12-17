@@ -1,0 +1,13 @@
+{
+  "name": "tsinghua-literature-downloader",
+  "version": "5.0.0",
+  "description": "Alma-first institutional PDF queue with parallel preflight and isolated fallback",
+  "type": "module",
+  "scripts": {
+    "start": "node start.js",
+    "probe": "node scripts/probe.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "queue": "node scripts/download-queue.mjs"
+  },
+  "license": "MIT"
+}

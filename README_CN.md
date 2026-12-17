@@ -10,17 +10,11 @@
 
 在作者看来，ZJU 是最好的大学之一。她和同行们也一致认为，杭州比北京宜居得多。
 
-## 当前版本 v4.2
+## 当前版本 v5.0.0
 
-维护中的版本是 [SKILL-v4.2](SKILL-v4.2/)，版本号 `4.2.0`。每次 session 的第一次操作前，它会拿本地版本和 GitHub 最新 release 比一次；有新版本就报出两边版本号和链接，升不升级由用户决定。检查失败就说明情况，继续用本地版。v4.1 及更早的目录留在仓库里，作历史存档。
+[SKILL-v5](SKILL-v5/) 默认从清华 Alma 查询馆藏与年份，按可用平台并行预热。每个平台先核验一篇 PDF，再批量加载文章。单篇失败时自动尝试其他授权入口，排队不消耗单篇的 120 秒预算。代理退出保留登录和待处理页面。
 
-v4.2 把预热改成**强制关卡**：warmup 和 canary 都通过之前，不打开任何批量文章 tab，agent 需要先报告 `warmup passed` 并给出认证 tab id。它新增了可选的「全部数据库先统一预热」pre-flight 模式，以及一段会话纪律（session discipline）：硬关卡措辞、每会话复述检查清单、严格的 token 纪律（紧凑 eval、按需读文件、逐篇一行日志），让 agent 在长任务里始终遵守规则。v4.1 的按库分组、并行开 tab、串行下载、每篇 120 秒累计自动尝试、批末核对 DOI/标题都保留。
-
-ScienceDirect 走文章里实际的 PDF 链接，每篇单独开一个 tab。PDF 下载完、检查过、存好之后，这一篇的 tab 关闭；失败或等人处理的 tab 留着排查。其他数据库沿用各自的固定策略。
-
-测试用 `cd SKILL-v4.2 && npm test`。现场结果和已知局限见 [lessons](SKILL-v4.2/lessons.md)，完整流程见 [SKILL](SKILL-v4.2/SKILL.md)，最新构建在 [releases 页面](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/latest)。
-
-下面的版本对照和性能数据讲的是 v3.4 及更早的版本，不是 v4 的执行策略，也不是现在的基准。
+需要 Node.js 22+、Python 3、PyMuPDF 及已登录的 Chrome。参阅[队列输入和运行说明](SKILL-v5/README.md)、[执行规则](SKILL-v5/SKILL.md)和[实测记录](SKILL-v5/lessons.md)。下方旧版本的性能数据仅用于历史比较。
 
 ## 工作方式
 
@@ -51,7 +45,8 @@ ScienceDirect 走文章里实际的 PDF 链接，每篇单独开一个 tab。PDF
 ├── SKILL-v3.4/  并行批次（N 个 tab 加载，串行下载）        冻结
 ├── SKILL-v4/    固定策略、120 秒、批末核对                 上一版，冻结
 ├── SKILL-v4.1/  ScienceDirect 直链，逐篇关 tab             上一版，冻结
-├── SKILL-v4.2/  强制预热关卡 + 会话纪律                    当前版
+├── SKILL-v4.2/  强制预热关卡 + 会话纪律                    历史版
+├── SKILL-v5/    清华馆藏优先，并行预热与自动切换入口       当前版
 ├── TEST/        测试清单和实测报告
 ├── sync.sh      把当前版同步到各 AI 工具的 skill 目录
 ├── README.md
@@ -62,7 +57,8 @@ ScienceDirect 走文章里实际的 PDF 链接，每篇单独开一个 tab。PDF
 
 | 版本 | Tag | 目录 | 主要变化 | 状态 |
 |---|---|---|---|---|
-| v4.2.0 | `v4.2.0` | `SKILL-v4.2/` | 强制预热关卡（warmup + canary 都通过才开批量），可选全库 pre-flight，会话纪律段（硬关卡、检查清单、token 纪律） | **当前版** |
+| v5.0.0 | `v5.0.0` | `SKILL-v5/` | 馆藏优先、并行预热、失败隔离与自动切换 | **当前版** |
+| v4.2.0 | `v4.2.0` | `SKILL-v4.2/` | 强制预热关卡（warmup + canary 都通过才开批量），可选全库 pre-flight，会话纪律段（硬关卡、检查清单、token 纪律） | 历史版 |
 | v4.1.0 | `v4.1.0` | `SKILL-v4.1/` | ScienceDirect 走 PDF 直链，每篇一个 tab，存好后关闭 | 上一版 |
 | v4.0.1 | `v4.0.1` | `SKILL-v4/` | 每次 session 开始检查新版本，升级前先问用户 | 上一版 |
 | v4.0.0 | `v4.0.0` | `SKILL-v4/` | 固定策略按实测更新，120 秒上限，批末核对，同范围以较新的 lesson 为准 | 上一版 |
@@ -133,7 +129,7 @@ ScienceDirect 走文章里实际的 PDF 链接，每篇单独开一个 tab。PDF
 
 ```bash
 # 当前版
-cd SKILL-v4.2 && node start.js
+cd SKILL-v5 && node start.js
 
 # 任何冻结版也这样启动
 cd SKILL-v3.4 && node start.js
@@ -145,7 +141,7 @@ cd SKILL-v3.4 && node start.js
 
 ```bash
 ./sync.sh          # 试运行
-./sync.sh --apply  # 把 SKILL-v4.1 复制到当前的 skill 目录
+./sync.sh --apply  # 把 SKILL-v5 复制到当前的 skill 目录
 ```
 
 `sync.sh` 把当前版装进已有的 skill 目录，包括各 Codex 账号下的安装。历史版不动，除非传 `--include-legacy`。
@@ -154,7 +150,9 @@ cd SKILL-v3.4 && node start.js
 
 带 changelog 的 tag 都在 [Releases](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases) 里：
 
-- [`v4.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.1.0)：ScienceDirect 直链，逐篇关 tab（当前）
+- [`v5.0.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v5.0.0)
+- [`v4.2.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.2.0)
+- [`v4.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.1.0)：ScienceDirect 直链，逐篇关 tab
 - [`v4.0.1`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.0.1)：session 开始时检查更新并提醒
 - [`v4.0.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.0.0)：固定策略、120 秒上限、批末核对
 - [`v3.4`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v3.4)：并行加载加串行下载（冻结）

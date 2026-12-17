@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [Unix-only] Sync canonical skill to local AI tool directories.
 #
-# v4.2 (SKILL-v4.2/) is the CURRENT CANONICAL version.
+# v5 (SKILL-v5/) is the CURRENT CANONICAL version.
 # It installs to the default path (tsinghua-literature-downloader).
 # Legacy versions install with versioned suffixes.
 #
@@ -13,8 +13,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 
-# --- Canonical (v4.2) ---
-CANONICAL_SRC="$REPO_ROOT/SKILL-v4.2"
+# --- Canonical (v5) ---
+CANONICAL_SRC="$REPO_ROOT/SKILL-v5"
 CANONICAL_TARGETS=(
   "$HOME/.claude/skills/tsinghua-literature-downloader"
   "$HOME/.agents/skills/tsinghua-literature-downloader"
@@ -63,7 +63,21 @@ EXCLUDES=("downloads" "download-log.tsv" ".DS_Store" "__pycache__" "*.pyc" "node
 
 sync_dir() {
   local src="$1" dst="$2" label="$3"
-  local args=(-a --stats)
+  local args=(-ac --stats)
+  # Preserve the installed skill files only. Downloads and unrelated local files stay put.
+  if $APPLY && [[ -f "$dst/SKILL.md" ]] && grep -q 'version: "4.2.0"' "$dst/SKILL.md"; then
+    local backup="$(dirname "$(dirname "$dst")")/skill-backups/tsinghua-literature-downloader-v4.2"
+    if [[ ! -e "$backup" ]]; then
+      mkdir -p "$backup"
+      (cd "$src" && find . -type f ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store') |
+        while IFS= read -r file; do
+          if [[ -f "$dst/$file" ]]; then
+            mkdir -p "$backup/$(dirname "$file")"
+            cp -p "$dst/$file" "$backup/$file"
+          fi
+        done
+    fi
+  fi
   for ex in "${EXCLUDES[@]}"; do args+=(--exclude="$ex"); done
   if $APPLY; then
     # Preserve the installed v3.4 core before upgrading; never overwrite an archive.
@@ -83,13 +97,22 @@ sync_dir() {
 
 echo "=========================================="
 echo " tsinghua-literature-downloader sync"
-echo " canonical: SKILL-v4.2 (mandatory warmup gate + session discipline)"
+echo " canonical: SKILL-v5 (Alma-first queue and parallel preflight)"
 echo " mode: $( $APPLY && echo 'APPLY' || echo 'DRY RUN (pass --apply to apply)' )"
 echo "=========================================="
 echo ""
 
-echo "--- canonical (SKILL-v4.2) → default path ---"
+echo "--- canonical (SKILL-v5) → default path ---"
+seen=()
 for t in "${CANONICAL_TARGETS[@]}"; do
+  real="$t"
+  if [[ -d "$t" ]]; then real=$(cd "$t" && pwd -P); fi
+  repeated=false
+  for prior in "${seen[@]:-}"; do
+    if [[ "$prior" == "$real" ]]; then repeated=true; break; fi
+  done
+  if $repeated; then continue; fi
+  seen+=("$real")
   sync_dir "$CANONICAL_SRC" "$t" "$(basename "$(dirname "$t")")/$(basename "$t")"
 done
 

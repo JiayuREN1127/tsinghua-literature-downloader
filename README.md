@@ -10,17 +10,11 @@ This repository is adapted from [zju-literature-downloader](https://github.com/b
 
 In the author's view, ZJU is one of the best universities there is. She and her peers also agree that Hangzhou is far more livable than Beijing.
 
-## Current version: v4.2
+## Current version v5.0.0
 
-The maintained version is [SKILL-v4.2](SKILL-v4.2/), `4.2.0`. Before the first action in a session it compares its local version with the latest GitHub release. If a newer release exists, it names both versions and links to it, and the user decides whether to upgrade. If the check fails, it says so and continues with the local copy. v4.1 and earlier stay in the repository as historical snapshots.
+[SKILL-v5](SKILL-v5/) looks up Tsinghua Alma holdings and coverage before choosing services. It preflights selected platforms in parallel, verifies one PDF per platform before batch work, and retries alternate authorized routes independently. Queue wait is excluded from each paper's 120-second active budget. Stopping the proxy preserves login and unresolved tabs.
 
-v4.2 makes warmup a **mandatory gate**: no batch article opens until warmup and canary both pass, and the agent reports `warmup passed` with the authentication tab id first. It adds an optional all-databases pre-flight mode and a session-discipline section that enforces hard-gate phrasing, a per-session checklist, and strict token economy (compact evals, on-demand resource reads, one-line logs) so the agent keeps following the skill through long runs. Grouping by database, parallel tab loading, serial downloads, 120 seconds of cumulative automatic attempts per paper, and the end-of-batch DOI/title check all carry over from v4.1.
-
-ScienceDirect follows the article's actual PDF link and opens a separate tab per paper. Once a PDF has downloaded, been checked, and been saved, that paper's tab closes. Tabs that failed or are waiting for a person stay open for diagnosis. Other databases keep their fixed strategies.
-
-Tests run with `cd SKILL-v4.2 && npm test`. Field results and limits are in [lessons](SKILL-v4.2/lessons.md), the full procedure in [SKILL](SKILL-v4.2/SKILL.md), and the newest build on the [releases page](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/latest).
-
-The version comparisons and performance figures below describe v3.4 and earlier. They are neither v4 execution policy nor a current benchmark.
+Requires Node.js 22+, Python 3, PyMuPDF and a signed-in Chrome session. See [queue usage](SKILL-v5/README.md), [operating instructions](SKILL-v5/SKILL.md) and [field evidence](SKILL-v5/lessons.md). Older performance tables below describe earlier releases.
 
 ## How it works
 
@@ -51,7 +45,8 @@ Shuimu Scholar Search / Alma resolver  →  publisher page  →  PDF download
 ├── SKILL-v3.4/   parallel batch (N tabs load, serial download)     frozen
 ├── SKILL-v4/     fixed strategies, 120 s, batch reconciliation     previous release, frozen
 ├── SKILL-v4.1/   ScienceDirect direct links, tab cleanup           previous release, frozen
-├── SKILL-v4.2/   mandatory warmup gate + session discipline        canonical
+├── SKILL-v4.2/   mandatory warmup gate + session discipline        frozen
+├── SKILL-v5/    Alma routing and parallel preflight               canonical
 ├── TEST/         test checklists and field reports
 ├── sync.sh       installs the canonical version into AI tool skill directories
 ├── README.md
@@ -62,7 +57,8 @@ Shuimu Scholar Search / Alma resolver  →  publisher page  →  PDF download
 
 | Version | Tag | Directory | Key feature | Status |
 |---|---|---|---|---|
-| v4.2.0 | `v4.2.0` | `SKILL-v4.2/` | Mandatory warmup gate (batch waits for warmup + canary), optional all-databases pre-flight, session-discipline section (hard gates, checklist, token economy) | **canonical** |
+| v5.0.0 | `v5.0.0` | `SKILL-v5/` | Alma-first routing, parallel preflight and isolated retries | **canonical** |
+| v4.2.0 | `v4.2.0` | `SKILL-v4.2/` | Mandatory warmup gate (batch waits for warmup + canary), optional all-databases pre-flight, session-discipline section (hard gates, checklist, token economy) | superseded |
 | v4.1.0 | `v4.1.0` | `SKILL-v4.1/` | ScienceDirect direct PDF links, one tab per paper, tab cleanup after saving | superseded |
 | v4.0.1 | `v4.0.1` | `SKILL-v4/` | Checks for a newer release once per session and asks before upgrading | superseded |
 | v4.0.0 | `v4.0.0` | `SKILL-v4/` | Live-tested fixed strategies, 120-second cap, end-of-batch reconciliation, newest lessons win | superseded |
@@ -133,7 +129,7 @@ The changes:
 
 ```bash
 # Current version
-cd SKILL-v4.2 && node start.js
+cd SKILL-v5 && node start.js
 
 # Any frozen version starts the same way
 cd SKILL-v3.4 && node start.js
@@ -145,7 +141,7 @@ Each `SKILL-vX/` directory has its own README.md and SKILL.md.
 
 ```bash
 ./sync.sh          # dry run
-./sync.sh --apply  # copy SKILL-v4.2 into the current skill paths
+./sync.sh --apply  # copy SKILL-v5 into the current skill paths
 ```
 
 `sync.sh` installs the canonical version into existing skill directories, including Codex account installs. Legacy versions are left alone unless you pass `--include-legacy`.
@@ -154,7 +150,9 @@ Each `SKILL-vX/` directory has its own README.md and SKILL.md.
 
 Tagged versions with changelogs live under [Releases](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases):
 
-- [`v4.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.1.0): ScienceDirect direct links, per-paper tab cleanup (current)
+- [`v5.0.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v5.0.0)
+- [`v4.2.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.2.0)
+- [`v4.1.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.1.0): ScienceDirect direct links, per-paper tab cleanup
 - [`v4.0.1`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.0.1): session-start update check and notification
 - [`v4.0.0`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v4.0.0): fixed strategies, bounded attempts, final reconciliation
 - [`v3.4`](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/v3.4): parallel loading plus serial download (frozen)
