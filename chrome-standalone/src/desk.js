@@ -1,4 +1,5 @@
 import {readInput} from './records.js'
+import {Automatic} from './automatic.js'
 import {Library} from './library.js'
 import {checkPDF,filename,save,csvReport} from './files.js'
 
@@ -34,6 +35,7 @@ function filtered(){
 }
 const canRun=r=>r.state!=='verified'&&!!r.doi
 function toolbar(visible){
+ automatic.setBusy(running)
  const selected=rows.filter(r=>r.checked&&canRun(r)).length
  const selectable=visible.filter(canRun)
  const n=selectable.filter(r=>r.checked).length
@@ -80,9 +82,22 @@ function render(){
   if(r.state!=='verified'){
    if(r.doi)actions.append(button(r.state==='pending'?'下载':'继续',()=>start([r]),running))
    if(!r.doi||!r.title)actions.append(button('补题录',()=>edit(r),running))
-   if(r.doi&&r.title)actions.append(button('核验文件',()=>{chosen=r;$('pdf').click()},running))
+   if(r.doi&&r.title){
+    actions.append(button('核验文件',()=>{chosen={row:r};$('pdf').click()},running))
+    if(/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(r.doi))actions.append(button('对照官网',()=>{chosen={row:r,online:true};$('pdf').click()},running))
+   }
    drop(row,f=>verifyFile(r,f))
+  }else{
+   actions.append(button('再次下载',()=>{
+    if(running||!confirm('仅重新下载 '+r.id+' 这篇文献？保留之前的文件和核验信息。'))return
+    r.previous={sha256:r.sha256,identity:r.identity,pages:r.pages,note:r.note}
+    delete r.sha256;delete r.identity;delete r.pages
+    r.state='pending';r.note='本次重新下载'
+    library.pages.delete(r.doi)
+    return start([r])
+   },running))
   }
+  if(r.previous)status.append(node('div','sub','上次已核验 '+r.previous.pages+' 页'))
   row.append(lab,item,status,actions)
   $('rows').append(row)
  }
@@ -93,7 +108,8 @@ function update(r,state,note){
  persist();render()
 }
 const self=await chrome.tabs.getCurrent()
-const library=new Library(self.windowId,update)
+const automatic=new Automatic($('automatic'),message)
+const library=new Library(self.windowId,update,chrome,automatic)
 function load(text,ext=''){
  if(rows.length||running)return
  try{
@@ -133,29 +149,38 @@ async function readList(f){
  try{load(await f.text(),f.name.slice(f.name.lastIndexOf('.')).toLowerCase())}
  catch{message('文件读取失败。')}
 }
-async function verify(r,bytes,download,signal){
+async function verify(r,bytes,download,signal,auto=false,excerpt){
  update(r,'busy','正在本地核对题名和 DOI')
  let result
- try{result=await checkPDF(r,bytes)}
+ try{result=await checkPDF(r,bytes,excerpt)}
  catch{update(r,'manual','PDF 无法解析或已加密，请核对文件');return}
  signal?.throwIfAborted()
  if(!result.identity){
-  update(r,'manual',result.failure_reason==='doi_conflict'?'PDF 声明的 DOI 不一致，未通过':'正文信息不足，未通过核验')
+  if(result.failure_reason==='doi_conflict')return update(r,'manual','PDF 声明的 DOI 与清单冲突，请核对原页')
+  if(download)save(new Blob([bytes],{type:'application/pdf'}),'待核验 '+filename(r))
+  const note=download?'已请求另存待核验副本。':auto?'文件已保存在 TLD。':''
+  update(r,'manual',note+(result.reason||'请核对题名与 DOI'))
   return
  }
  if(download)save(new Blob([bytes],{type:'application/pdf'}),filename(r))
  Object.assign(r,result)
- update(r,'verified',result.pages+' 页 · '+(download?'已请求 Chrome 保存':'本地文件匹配'))
- if(download)await library.release(r.doi)
+ update(r,'verified',result.pages+' 页 · '+(result.identity==='nature_highlight_text'?(download?'官网正文匹配，已请求保存':auto?'自动保存，官网正文匹配':'本地文件与官网正文匹配'):download?'已请求 Chrome 保存':auto?'自动保存并核验':'本地文件匹配'))
+ if(download||auto)await library.release(r.doi)
 }
-async function verifyFile(r,file){
+async function verifyFile(r,file,online=false){
  if(!file||running||!rows.includes(r)||r.state==='verified')return
  if(!r.doi||!r.title)return message('先补充题名和 DOI。')
  if(!/\.pdf$/i.test(file.name)||file.size>300000000)return message('请选择小于 300 MB 的 PDF。')
- running=true;render()
- try{await verify(r,new Uint8Array(await file.arrayBuffer()),false)}
- catch{update(r,'manual','读取失败，请重新选择 PDF')}
- finally{running=false;render()}
+ running=true;controller=new AbortController();render()
+ const {signal}=controller
+ try{
+  const evidence=online?await library.run(r,signal,new Set(),true):null
+  signal.throwIfAborted()
+  if(online&&!evidence?.excerpt)return
+  await verify(r,new Uint8Array(await file.arrayBuffer()),false,signal,false,evidence?.excerpt)
+  if(online&&r.state==='verified')await library.release(r.doi)
+ }catch{update(r,'manual',signal.aborted?'已暂停，原文件保留':online?'未完成官网比对，请检查原页和所选文件':'读取失败，请重新选择 PDF')}
+ finally{running=false;controller=null;render()}
 }
 async function start(batch){
  if(running||!batch.length)return
@@ -174,6 +199,8 @@ async function start(batch){
     const bytes=await library.run(row,signal,paused)
     signal.throwIfAborted()
     if(bytes instanceof Uint8Array)await verify(row,bytes,true,signal)
+    else if(bytes?.bytes instanceof Uint8Array)await verify(row,bytes.bytes,true,signal,false,bytes.excerpt)
+    else if(bytes?.saved instanceof Uint8Array)await verify(row,bytes.saved,false,signal,true,bytes.excerpt)
     if(row.provider&&row.state!=='verified')paused.add(row.provider)
    }catch{
     update(row,'waiting',signal.aborted?'已暂停，原页保留':'未完成，请检查原页是否已关闭或移出')
@@ -188,7 +215,7 @@ async function start(batch){
 $('parse').onclick=()=>load($('input').value)
 $('selectFile').onclick=()=>$('listFile').click()
 $('listFile').onchange=e=>{readList(e.target.files[0]);e.target.value=''}
-$('pdf').onchange=e=>{verifyFile(chosen,e.target.files[0]);e.target.value=''}
+$('pdf').onchange=e=>{verifyFile(chosen.row,e.target.files[0],chosen.online);e.target.value=''}
 drop($('selectFile'),readList)
 for(const id of ['filter','search'])$(id).oninput=()=>{page=0;render()}
 $('selectAll').onchange=()=>{for(const r of filtered())r.checked=canRun(r)&&$('selectAll').checked;render();persist()}

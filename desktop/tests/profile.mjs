@@ -172,3 +172,21 @@ test('Wiley OpenAthens prompt is a login step, not proof of full access',async()
  document.title='Just a moment...'
  assert.equal(await inPage(params),null)
 })
+
+test('Mac inbox reader rejects stale files, non-PDF data, links and path traversal',async()=>{
+ const {readNewPDF}=await load('profile.mjs')
+ const folder=path.join(process.env.HOME,'Downloads','TLD')
+ assert.ok(path.basename(process.env.HOME).startsWith('tld-home.'))
+ fs.mkdirSync(folder,{recursive:true})
+ const name='TLD-test-a3ffe512-eee.pdf',file=path.join(folder,name)
+ const start=Date.now()
+ fs.writeFileSync(file,pdf)
+ assert.deepEqual(readNewPDF(name,start),pdf)
+ assert.throws(()=>readNewPDF(name,start+60000))
+ assert.throws(()=>readNewPDF('../'+name,start))
+ fs.writeFileSync(file,'<html>login</html>')
+ assert.throws(()=>readNewPDF(name,start))
+ const link='TLD-link-a3ffe512-fff.pdf'
+ fs.symlinkSync(path.join(dir,'good.pdf'),path.join(folder,link))
+ assert.throws(()=>readNewPDF(link,start))
+})

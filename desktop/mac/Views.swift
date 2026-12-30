@@ -197,7 +197,7 @@ struct Desk: View {
                                 Spacer()
                                 Button("断开连接"){m.send(["command":"disconnect"])}.buttonStyle(ActionStyle()).disabled(m.running)
                             }
-                            Text("任务只操作新窗口中由下载器创建的文献标签页。切换个人资料前，请先断开连接。").smallNote()
+                            Text("如需自动保存 Wiley 和 ScienceDirect，请在文献窗口中点「启用自动下载」。切换个人资料前请先断开连接。").smallNote()
                         }else{
                             Text(m.prepared ? "请在要使用的 Chrome 个人资料里点击「清华文献下载器 · Mac 助手」。" : "首次使用，请先准备本机组件和扩展文件夹。").font(.headline).fixedSize(horizontal:false,vertical:true)
                             Text("首次安装时，打开 chrome://extensions，启用开发者模式，点「加载已解压的扩展程序」，选择访达中标出的文件夹。以后每次打开 Mac 应用，点击 Chrome 工具栏里的扩展即可连接。").fixedSize(horizontal:false,vertical:true).textSelection(.enabled)

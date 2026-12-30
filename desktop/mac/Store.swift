@@ -41,7 +41,7 @@ struct Paper: Codable, Identifiable {
             "strategy_target_not_found":"没有找到下载入口", "wrong_provider":"馆藏跳转到非预期平台",
             "institution_login":"需要完成机构登录", "publisher_verification":"需要完成出版商验证",
             "publisher_login":"需要在出版商网站确认机构权限",
-            "manual_check":"请在原页检查文章与访问权限", "manual_pdf":"请在原页完成下载并导入 PDF", "verification_closed":"验证页已关闭"
+            "manual_check":"请在原页检查文章与访问权限", "manual_pdf":"检查出版商验证或下载目录，必要时导入 PDF", "verification_closed":"验证页已关闭"
         ][code] ?? code
     }
 }

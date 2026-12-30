@@ -6,7 +6,13 @@ Chinese version: [README_CN.md](README_CN.md)
 
 ## Standalone Chrome extension
 
-[Download TLD-Chrome-1.0.0.zip](https://github.com/JiayuREN1127/tsinghua-literature-downloader/raw/main/chrome-standalone/TLD-Chrome-1.0.0.zip), extract it, and load the folder containing `manifest.json` from `chrome://extensions` in Developer mode. Choose **清华文献下载器 · 独立版** in the Extensions menu. It uses the current profile to look up holdings and download authorized PDFs. PDF.js verifies the files locally. The extension runs independently of the desktop app and Node.js. See the [setup and usage guide](chrome-standalone/README.md).
+[Download TLD-Chrome-1.1.0.zip](https://github.com/JiayuREN1127/tsinghua-literature-downloader/raw/main/chrome-standalone/TLD-Chrome-1.1.0.zip), extract it, and load the folder containing `manifest.json` from `chrome://extensions` in Developer mode. Choose **清华文献下载器 · 独立版** in the Extensions menu. It uses the current profile to look up holdings and download authorized PDFs. PDF.js verifies the files locally. The extension runs independently of the desktop app and Node.js. See the [setup and usage guide](chrome-standalone/README.md).
+
+Optional automatic saving for Wiley and ScienceDirect uses Chrome's downloads permission and read access to the TLD subfolder of the download directory. Publisher sign-in and human verification remain interactive. This release adds PNAS support and local checks for Nature Research Highlights.
+
+## macOS app
+
+[Version 0.3.0 for Apple silicon and Intel, Chrome 1.1.0 and checksums](https://github.com/JiayuREN1127/tsinghua-literature-downloader/releases/tag/desktop-v0.3.0-chrome-v1.1.0). The desktop app requires macOS 14 or later and Chrome. It is ad hoc signed and has no Apple notarization. See [desktop/README.md](desktop/README.md) for setup and a description of the optional Chrome companion.
 
 ## Origin
 

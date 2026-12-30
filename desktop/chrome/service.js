@@ -1,4 +1,12 @@
 import {inPage} from './page.js'
+import {hasGrant,startPublisher,watchDownload} from './saving.js'
+const pendingFiles=new Map()
+function endWatch(id){
+ const watcher=pendingFiles.get(id)
+ if(watcher)watcher.abort()
+ pendingFiles.delete(id)
+}
+function endAll(){for(const id of pendingFiles.keys())endWatch(id)}
 
 const host='io.github.jiayuren1127.tld'
 const desk=chrome.runtime.getURL('desk.html')
@@ -26,7 +34,7 @@ async function ensureWindow(){
 }
 function stop(message){
  const p=channel
- channel=null;connected=false;owned.clear()
+ channel=null;connected=false;owned.clear();endAll()
  if(p)p.disconnect()
  update(message)
 }
@@ -57,20 +65,44 @@ async function dispatch(m,p){
  const present=await connectedTab(id)
  if(m.op==='exists')return present
  if(!present||p!==channel)fail('not_owned')
- if(m.op==='close'){owned.delete(id);await chrome.tabs.remove(id);return true}
+ if(m.op==='close'){endWatch(id);owned.delete(id);await chrome.tabs.remove(id);return true}
  if(m.op==='focus'||m.op==='show'){
   await chrome.tabs.update(id,{active:true})
   if(m.op==='focus')await chrome.windows.update(win,{focused:true})
   return true
  }
- if(!['services','select','classify','inspect','live','pdf','chunk','clear','openPaper'].includes(m.op))fail('invalid_target')
+ if(m.op==='stopFile'){endWatch(id);return true}
+ if(m.op==='autoFile'){
+  if(!['wiley','sciencedirect','nature'].includes(m.db)||!m.doi||!m.title)fail('invalid_target')
+  if(!await hasGrant())return {status:'disabled'}
+  if(pendingFiles.has(id))return {status:'busy'}
+  const controller=new AbortController()
+  pendingFiles.set(id,controller)
+  try{
+   const inspect=await chrome.scripting.executeScript({target:{tabId:id},world:'ISOLATED',func:inPage,args:[{...m,op:'inspect'}]})
+   const [,info,e]=inspect[0]?.result||[]
+   if(!e?.matches||e.challenge||e.denied||!(await connectedTab(id))||p!==channel)return {status:'no_link'}
+   if(m.db==='nature'&&!e.nature)return {status:'no_link'}
+   if(m.db==='wiley'&&!info.fullAccess&&!(e.full&&e.tf))return {status:'no_link'}
+   if(m.db==='sciencedirect'&&!info.viewPdfLinks?.length)return {status:'no_link'}
+   const job={db:m.db,doi:m.doi,title:m.title,pii:info.pii}
+   return await watchDownload(job,async()=>{
+    if(!await connectedTab(id)||p!==channel||controller.signal.aborted)return false
+    const [v]=await chrome.scripting.executeScript({target:{tabId:id},world:'ISOLATED',func:startPublisher,args:[job]})
+    return v?.result===true
+   },{signal:controller.signal,timeout:Math.max(500,Math.min(68000,m.ms||60000))})
+  }finally{if(pendingFiles.get(id)===controller)endWatch(id)}
+ }
+ if(!['services','select','pnasArticle','classify','inspect','live','pdf','chunk','clear','openPaper'].includes(m.op))fail('invalid_target')
  const [frame]=await chrome.scripting.executeScript({target:{tabId:id},world:'ISOLATED',func:inPage,args:[m]})
  if(!owned.has(id)||p!==channel)fail('not_owned')
  if(m.op==='openPaper'){
   if(!frame?.result||!(await connectedTab(id))||p!==channel)return false
   const u=new URL(frame.result)
   if(u.protocol!=='https:'||u.username||u.password||u.port||
-    !(m.db==='sciencedirect'&&/(^|\.)sciencedirect\.com$/.test(u.hostname)||
+    !(m.db==='pnas'&&u.hostname==='www.pnas.org'&&u.pathname==='/doi/pdf/'+m.doi||
+      m.db==='nature'&&u.hostname==='www.nature.com'&&u.pathname==='/articles/'+m.doi.split('/')[1]+'.pdf'||
+      m.db==='sciencedirect'&&/(^|\.)sciencedirect\.com$/.test(u.hostname)||
       m.db==='wiley'&&/(^|\.)onlinelibrary\.wiley\.com$/.test(u.hostname)))return false
   // This new tab belongs to the reader and never enters the task set.
   const opened=await chrome.tabs.create({windowId:win,url:u.href,active:true,openerTabId:id})
@@ -87,7 +119,7 @@ async function connect(){
  p.onDisconnect.addListener(()=>{
   void chrome.runtime.lastError
   if(channel!==p)return
-  channel=null;connected=false;owned.clear()
+  channel=null;connected=false;owned.clear();endAll()
   update('连接已断开。请先打开 Mac 下载器，检查「连接与设置」里的扩展注册，然后重新连接。')
  })
  p.onMessage.addListener(async m=>{
@@ -114,8 +146,8 @@ chrome.action.onClicked.addListener(async tab=>{
 chrome.windows.onRemoved.addListener(id=>{
  if(win===id){win=null;stop('文献窗口已关闭')}
 })
-chrome.tabs.onRemoved.addListener(id=>owned.delete(id))
-chrome.tabs.onDetached.addListener(id=>owned.delete(id))
+chrome.tabs.onRemoved.addListener(id=>{owned.delete(id);endWatch(id)})
+chrome.tabs.onDetached.addListener(id=>{owned.delete(id);endWatch(id)})
 chrome.runtime.onMessage.addListener((m,sender,respond)=>{
  if(sender.id!==chrome.runtime.id||sender.url!==desk||sender.tab?.windowId!==win)return
  if(m.action==='disconnect')stop('已断开。原有浏览器标签页保持不变。')

@@ -13,7 +13,7 @@ dest.mkdir(exist_ok=True)
 url='https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz'
 digest='vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA=='
 assert set(manifest['host_permissions'])==set(json.loads((desktop/'chrome/manifest.json').read_text())['host_permissions'])
-assert manifest['permissions']==['scripting']
+assert manifest['permissions']==['scripting'] and manifest['optional_permissions']==['downloads']
 
 with tempfile.TemporaryDirectory(prefix='.tmp',dir=root) as td:
     t=Path(td)
@@ -31,8 +31,12 @@ with tempfile.TemporaryDirectory(prefix='.tmp',dir=root) as td:
             data=src.extractfile('package/'+f).read()
             (out/('PDFJS-LICENSE.txt' if f=='LICENSE' else Path(f).name)).write_bytes(data)
     shutil.copy(skill/'LICENSE',out/'LICENSE.txt')
-    shutil.copy(skill/'scripts/route-papers.mjs',out/'routes.js')
+    import sys
+    sys.path.insert(0,str(desktop))
+    from platforms import write_routes
+    write_routes(skill/'scripts/route-papers.mjs',out/'routes.js')
     shutil.copy(desktop/'chrome/page.js',out/'page.js')
+    shutil.copy(desktop/'chrome/saving.js',out/'saving.js')
     # Share the tested, browser-safe subset without bundling filesystem code.
     def part(s,a,b):
         assert s.count(a)==1 and s.count(b)==1,(a,b)

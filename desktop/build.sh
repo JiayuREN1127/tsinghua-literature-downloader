@@ -20,7 +20,7 @@ swift mac/Icon.swift "$t/TLD.iconset"
 iconutil -c icns "$t/TLD.iconset" -o "$c/Resources/TLD.icns"
 python3 -B vendor.py "$c/Resources/Engine"
 mkdir -p "$c/Resources/ChromeExtension"
-cp chrome/{manifest.json,desk.html,desk.js,service.js,page.js} "$c/Resources/ChromeExtension/"
+cp chrome/{manifest.json,desk.html,desk.js,service.js,page.js,saving.js} "$c/Resources/ChromeExtension/"
 install -m 755 ChromeHost "$c/Resources/ChromeHost"
 for arch in arm64 x86_64; do
   echo "Compiling $arch"

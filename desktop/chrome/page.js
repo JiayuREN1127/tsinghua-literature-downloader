@@ -5,7 +5,7 @@ export async function inPage(m){
  const alma='tsinghua.alma.exlibrisgroup.com.cn'
  const at=domain=>host===domain||host.endsWith('.'+domain)
  const db=at('onlinelibrary.wiley.com')?'wiley':at('sciencedirect.com')?'sciencedirect':
-  at('nature.com')?'nature':['link.springer.com','rd.springer.com'].includes(host)?'springer':
+  host==='www.pnas.org'?'pnas':at('nature.com')?'nature':['link.springer.com','rd.springer.com'].includes(host)?'springer':
   at('tandfonline.com')?'tandfonline':host==='academic.oup.com'?'oxford':
   at('ebsco.com')?'ebsco':at('proquest.com')?'proquest':host==='sage.cnpereading.com'?'sage':
   at('jstor.org')?'jstor':''
@@ -58,7 +58,13 @@ export async function inPage(m){
  const doi=m.doi.toLowerCase(),title=norm(m.title)
  const named=title.length>=12 && [heading,document.title,head].some(v=>norm(v).includes(title))
  const matches=actual?actual===doi:named||head.toLowerCase().includes(doi)
- const e={matches,wrong:!!actual&&!matches,challenge,
+ const pnasIndex=db==='pnas'&&/^\/toc\/pnas(?:\/|$)/i.test(location.pathname)&&!actual
+ if(m.op==='pnasArticle'){
+  if(!pnasIndex||challenge||/access denied/i.test(head)||!/^10\.1073\/pnas\.[0-9a-z.-]+$/i.test(doi))return false
+  location.assign(origin+'/doi/'+doi)
+  return true
+ }
+ const e={matches,pnasIndex,wrong:!!actual&&!matches,challenge,
   denied:/no full text available|access denied|content is not available within/i.test(head),
   login:/log in via an institution|sign in through your institution|登录您的机构/i.test(head),
   search:/^search results/i.test(document.title),
@@ -66,6 +72,20 @@ export async function inPage(m){
   full:access||/open access/i.test(head)}
  if(db==='wiley'&&!/full access/i.test(text)&&/get access to the full version|access through tsinghua university|institutional login|log in via your institution/i.test(head))e.login=true
  if(m.op==='live')return [host,e]
+ function natureExcerpt(doi,title){
+  if(location.hostname!=='www.nature.com'||!/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(doi))return ''
+  const path='/articles/'+doi.split('/')[1]
+  if(location.pathname!==path)return ''
+  const meta=k=>document.querySelector('meta[name="'+k+'"]')?.content?.trim()||''
+  const canon=document.querySelector('link[rel="canonical"]')?.href
+  const declared=(meta('citation_doi')||meta('dc.identifier')||meta('prism.doi')).match(/10\.\d{4,9}\/\S+/i)?.[0]
+  if(declared?declared.toLowerCase()!==doi.toLowerCase():canon!==location.origin+path)return ''
+  const clean=s=>(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
+  if(clean(title).length<12||![meta('citation_title'),meta('dc.title'),document.querySelector('h1')?.innerText,document.title.replace(/\s*\|\s*Nature\s*$/i,'')].some(s=>clean(s)===clean(title)))return ''
+  if(!Array.from(document.links).some(a=>a.href.split(/[?#]/)[0]===location.origin+path+'.pdf'&&a.getClientRects().length))return ''
+  const paragraphs=document.querySelectorAll('.c-article-body p, [data-test="article-body"] p, .c-article-section__content p, article .article-item__body p, article p, main p')
+  return Array.from(paragraphs).filter(p=>p.getClientRects().length).map(p=>p.innerText).join('\n').slice(0,5000)
+ }
  const p={}
  let url=''
  const find=rx=>links.find(a=>rx.test(a.href))?.href||''
@@ -86,9 +106,23 @@ export async function inPage(m){
    }catch{return false}
   })?.href
   p.viewPdfLinks=url?[{matchesPii:true}]:[]
+ }else if(db==='pnas'){
+  const paywall=/get full access to this article|purchase, subscribe, or recommend this article/i.test(text)
+  if(paywall){e.login=true;e.full=false}
+  const path='/doi/pdf/'+doi
+  const link=links.find(a=>{
+   try{const u=new URL(a.href);return u.origin===origin&&decodeURIComponent(u.pathname).toLowerCase()===path}catch{return false}
+  })
+  const exact=actual===doi||decodeURIComponent(location.pathname).toLowerCase().endsWith('/'+doi)
+  if(exact&&/^10\.1073\/pnas\.[\da-z.-]+$/i.test(doi)&&matches){
+   url=origin+'/doi/pdf/'+escaped
+   e.pnas=!paywall&&(!!link||!!meta('citation_pdf_url')||e.full||!!actual)
+  }
  }else if(db==='nature'){
-  url=links.find(a=>a.href.includes('/articles/'+m.doi.split('/')[1]+'.pdf')&&a.getClientRects().length)?.href
+  url=links.find(a=>a.href.split(/[?#]/)[0]===origin+'/articles/'+m.doi.split('/')[1]+'.pdf'&&a.getClientRects().length)?.href
   e.nature=!!url
+  e.loaded=document.readyState==='complete'
+  if(url&&matches&&!challenge&&!e.denied&&m.op==='inspect')e.natureExcerpt=natureExcerpt(doi,m.title)
  }else if(db==='springer'){
   url=links.find(a=>a.href.toLowerCase().includes('/content/pdf/'+doi+'.pdf'))?.href
   e.springer=!!url
@@ -119,7 +153,7 @@ export async function inPage(m){
  // The extension opens it in Chrome. No URL is forwarded to the native host.
  if(m.op==='openPaper'){
   if(!matches||e.challenge||e.denied||db!==m.db)return null
-  if(db==='sciencedirect')return url||null
+  if(db==='sciencedirect'||db==='nature'||db==='pnas'&&e.pnas)return url||null
   if(db!=='wiley')return null
   for(const path of ['pdf','pdfdirect','epdf']){
    const a=links.find(a=>{
@@ -133,14 +167,15 @@ export async function inPage(m){
   }
   return null
  }
- if(m.op!=='pdf'||db!==m.db||!matches||e.challenge||e.denied||!url)return 0
+ if(m.op!=='pdf'||db!==m.db||!matches||e.challenge||e.denied||!url||(db==='pnas'&&!e.pnas))return 0
  const target=new URL(url)
  if(target.protocol!=='https:'||target.username||target.password)return 0
  if(target.origin!==origin&&!(db==='ebsco'||db==='proquest'&&target.hostname==='media.proquest.com'||
   db==='sciencedirect'&&/(^|\.)sciencedirectassets\.com$/.test(target.hostname)))return 0
  try{
   const r=await fetch(target.href,{credentials:db==='ebsco'?'omit':'same-origin',signal:AbortSignal.timeout(26000)})
-  if(!r.ok||!r.body||/html/i.test(r.headers.get('content-type')||'')||Number(r.headers.get('content-length'))>300000000)return 0
+  if([401,403,429].includes(r.status)||/html/i.test(r.headers.get('content-type')||''))return -1
+  if(!r.ok||!r.body||Number(r.headers.get('content-length'))>300000000)return 0
   const reader=r.body.getReader(),parts=[]
   let size=0
   for(;;){

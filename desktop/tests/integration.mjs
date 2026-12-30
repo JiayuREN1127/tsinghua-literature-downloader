@@ -253,3 +253,30 @@ test('command-line worker starts through an alias and loads the included sample'
  assert.equal(lines[1].type,'parsed')
  assert.equal(lines[1].papers[0].doi,'10.1177/0018726715596802')
 })
+
+test('Desktop PNAS verifies the destination after a journal landing page',async()=>{
+ const {browserQueue}=await load('vendor/scripts/browser-queue')
+ const row={doi:'10.1073/pnas.0000000000',title,year:2026}
+ const host='www.pnas.org'
+ class Journal extends Mock {
+  followed=0
+  async evaluate(t,js){
+   if(js.includes('readServices'))return [[{name:'PNAS',index:1}],{}]
+   if(js.includes('return [c,'))return [{host},{},this.followed?{matches:true,pnas:true}:{pnasIndex:true}]
+   if(js.startsWith("location.hostname==='www.pnas.org'")){
+    assert.ok(js.includes('/doi/'+row.doi))
+    this.followed++
+    return true
+   }
+   if(js.includes('location.assign'))return true
+   return {host}
+  }
+ }
+ const proxy=new Journal()
+ const io=browserQueue({out:dir,proxy,report:()=>{}})
+ const [route]=await io.resolve(row,5000)
+ assert.equal(route.db,'pnas')
+ const page=await io.prepare(row,route,5000)
+ assert.equal(page.host,host)
+ assert.equal(proxy.followed,1)
+})

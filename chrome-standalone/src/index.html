@@ -13,6 +13,10 @@
  <nav><a href="https://tsinghua-primo.hosted.exlibrisgroup.com.cn/primo-explore/search?vid=86THU&amp;lang=zh_CN" target="_blank" rel="noopener">清华馆藏 ↗</a><button id="help" class="quiet">使用说明</button></nav>
 </div></header>
 <main class="wrap">
+ <section id="automatic" class="bar" aria-label="自动下载设置">
+  <div><strong>Wiley 与 ScienceDirect</strong><p id="autoState" aria-live="polite">检查自动下载设置…</p></div>
+  <div class="actions"><button id="grant" hidden>启用自动下载</button><button id="pick" class="primary" hidden>授权 TLD 文件夹</button><button id="disable" class="quiet" hidden>关闭自动下载</button></div>
+ </section>
  <section id="entry" aria-labelledby="newTitle">
   <div class="intro"><h2 id="newTitle">导入文献</h2><p>在当前 Chrome 个人资料里查询清华馆藏，下载后核对题名与 DOI。</p></div>
   <div class="inputs">
@@ -46,7 +50,9 @@
 <li>在日常使用的个人资料登录清华馆藏。导入清单后，勾选文献并点击「下载所选」。</li>
 <li>扩展会在这个窗口逐篇查询。需登录或验证时，点「原页」，完成后回到此页点「继续」。</li>
 <li>可直接读取的 PDF 核验通过后，扩展会请求 Chrome 保存文件。实际落盘情况请在 Chrome 下载记录中查看。</li>
+<li>点击「启用自动下载」并选择 Chrome 默认下载目录中的 TLD 文件夹，即可自动核验 Wiley、ScienceDirect 和 Nature 短讯。只会读取本次下载的新文件。关闭自动下载会移除下载管理权限并清除文件夹关联。</li>
 <li>部分出版商使用单独的文件页。请在该页保存 PDF，回到对应行点「核验文件」，或将文件拖到该行。原文件不会被改写。</li>
+<li>Nature 合刊短讯可点「对照官网」并选择已保存的 PDF。扩展会在线查验题录，只在本机比对正文，不会上传或重复保存文件。</li>
 <li>清单和进度保存在当前浏览器的本地存储。新建清单会移除旧记录，不会删除已下载的文件。关闭本页会停止任务。</li>
 </ol><button id="dismiss" class="primary">知道了</button></dialog>
 <dialog id="replace"><h2>开始新清单</h2><p>当前清单与进度将从此扩展中移除。已保存的文件和打开的文章页都会保留。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">新建清单</button></div></dialog>

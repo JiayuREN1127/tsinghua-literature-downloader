@@ -8,6 +8,10 @@ func extract(_ url: URL) throws -> [String: Any] {
           let first = doc.page(at: 0) else { throw CocoaError(.fileReadCorruptFile) }
     let pages = (0..<min(3,doc.pageCount)).map { String((doc.page(at:$0)?.string ?? "").prefix(26000)) }
     var result: [String:Any] = ["pages":doc.pageCount,"first":pages[0],"text":pages.joined(separator:"\n")]
+    if let attrs = doc.documentAttributes {
+        if let title = attrs[PDFDocumentAttribute.titleAttribute] as? String { result["title"] = String(title.prefix(2000)) }
+        if let doi = attrs[PDFDocumentAttribute(rawValue:"DOI")] as? String { result["doi"] = String(doi.prefix(512)) }
+    }
     if CommandLine.arguments.contains("--ocr") {
         let rect = first.bounds(for:.mediaBox)
         let factor = min(3.0, 2300.0/max(1,max(rect.width,rect.height)))

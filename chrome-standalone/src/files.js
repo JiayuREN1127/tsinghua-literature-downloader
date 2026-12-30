@@ -1,6 +1,6 @@
 import {identify} from './records.js'
 
-export async function checkPDF(row,bytes){
+export async function checkPDF(row,bytes,excerpt){
  if(bytes.length<10||bytes.length>300000000||String.fromCharCode(...bytes.subarray(0,5))!=='%PDF-')
   throw Error('无效的 PDF 文件')
  const pdf=await import('./pdf.min.mjs')
@@ -18,7 +18,12 @@ export async function checkPDF(row,bytes){
    pages.push(t.items.map(v=>(v.str||'')+(v.hasEOL?'\n':' ')).join('').slice(0,80000))
    p.cleanup()
   }
-  const proof=identify(row,pages[0],pages.join('\n'))
+  let info,metadata
+  try{({info,metadata}=await doc.getMetadata())}catch{ /* Optional PDF metadata. */ }
+  const proof=identify(row,pages[0],pages.join('\n'),{
+   title:info?.Title,doi:info?.DOI||metadata?.get('prism:doi')||metadata?.get('dc:identifier'),
+   pages:doc.numPages,excerpt
+  })
   const hash=await crypto.subtle.digest('SHA-256',bytes)
   const sha256=Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')
   return {...proof,pages:doc.numPages,sha256}
@@ -38,7 +43,7 @@ export function save(blob,name){
  try{a.click()}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),90000)}
 }
 export function csvReport(rows){
- const columns=['id','doi','title','author','year','journal','provider','state','note','pages','identity','sha256']
+ const columns=['id','doi','title','author','year','journal','provider','state','note','pages','identity','sha256','previous_sha256']
  const quote=x=>'"'+String(x??'').replace(/"/g,'""').replace(/^[\s]*[=+\-@]/,s=>"'"+s)+'"'
- return '\ufeff'+[columns.join(','),...rows.map(row=>columns.map(k=>quote(row[k])).join(','))].join('\r\n')
+ return '\ufeff'+[columns.join(','),...rows.map(row=>columns.map(k=>quote(k==='previous_sha256'?row.previous?.sha256:row[k])).join(','))].join('\r\n')
 }

@@ -1,6 +1,6 @@
 import {resolver} from './vendor/scripts/route-papers.mjs'
 
-const supported=db=>db==='wiley'||db==='sciencedirect'
+const supported=db=>['wiley','sciencedirect','pnas','nature'].includes(db)
 const key=doi=>doi.toLowerCase()
 
 // In memory only. No cookies, authentication links or page content.

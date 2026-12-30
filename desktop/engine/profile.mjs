@@ -54,6 +54,20 @@ export function frame(obj){
  return Buffer.concat([size,data])
 }
 const fail=code=>Object.assign(Error(code),{code})
+// Native messaging may report only a generated leaf name, never a local path.
+export function readNewPDF(name,started){
+ if(!/^TLD-[A-Za-z0-9_.-]{1,74}-[a-f0-9]{8}-[a-f0-9]{3}\.pdf$/.test(name))throw fail('invalid_pdf')
+ const dir=path.join(os.homedir(),'Downloads','TLD')
+ if(fs.realpathSync(dir)!==path.join(fs.realpathSync(os.homedir()),'Downloads','TLD'))throw fail('invalid_pdf')
+ const fd=fs.openSync(path.join(dir,name),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
+ try{
+  const stat=fs.fstatSync(fd)
+  if(!stat.isFile()||stat.uid!==process.getuid()||stat.nlink!==1||stat.size<5||stat.size>300000000||stat.mtimeMs<started-1000)throw fail('invalid_pdf')
+  const bytes=fs.readFileSync(fd)
+  if(stat.size!==bytes.length||bytes.subarray(0,5).toString()!=='%PDF-')throw fail('invalid_pdf')
+  return bytes
+ }finally{fs.closeSync(fd)}
+}
 export class Profile {
  constructor(notify){
   this.notify=notify;this.tasks=new Set();this.pending=new Map();this.gates=new Map();this.id=0
@@ -155,8 +169,18 @@ export class Profile {
   }
  }
  async pdf(tab,j,r,left){
+  const monitor=['wiley','sciencedirect'].includes(r.db)||r.db==='nature'&&/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(j.doi)
   const manual=()=>Object.assign(fail('manual_pdf'),{human:true,tab})
   try{
+   if(monitor){
+    const started=Date.now()
+    const ms=Math.min(68000,left()-1500)
+    if(ms<400)throw manual()
+    const result=await this.inspect(tab,'autoFile',j,{db:r.db,ms},ms+1400)
+    if(this.stopping)throw fail('cancelled')
+    if(result?.status==='complete')return readNewPDF(result.name,started)
+    if(result?.status!=='disabled')throw manual()
+   }
    const size=await this.inspect(tab,'pdf',j,{db:r.db},Math.min(30000,left()))
    if(!Number.isSafeInteger(size)||size<5||size>300000000)throw manual()
    const bytes=Buffer.alloc(size)
@@ -171,6 +195,9 @@ export class Profile {
   }catch(e){
    if(['cancelled','chrome_closed','not_owned'].includes(e.code))throw e
    throw manual()
-  }finally{await this.inspect(tab,'clear',{}, {},1500).catch(()=>{})}
+  }finally{
+   if(monitor)await this.inspect(tab,'stopFile',{}, {},1500).catch(()=>{})
+   await this.inspect(tab,'clear',{}, {},1500).catch(()=>{})
+  }
  }
 }

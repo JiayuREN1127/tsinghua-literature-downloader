@@ -14,7 +14,9 @@ for sub in ['actions','probes','scripts']:
         for p in (src/sub).glob('*.mjs'):
             shutil.copy(p,v/sub/p.name)
 shutil.copy(src/'LICENSE',v/'LICENSE')
-for p in ('route-papers.mjs','route-history.mjs','scheduler.mjs'):
+from platforms import write_routes
+write_routes(src/'scripts/route-papers.mjs',v/'scripts/route-papers.mjs')
+for p in ('route-history.mjs','scheduler.mjs'):
     shutil.copy(src/'scripts'/p,v/'scripts'/p)
 # Keep resolver, publisher rules, polling and handoffs. Supply private transport
 # and native verification in place of the standalone CLI's HTTP / Python paths.
@@ -93,9 +95,16 @@ change("const c=proxy.inspect?await proxy.inspect(tab,'classify',j,{},Math.min(4
           })""")
 # A hidden publisher tab may defer the article toolbar or verification.
 # Activate the tab inside our window once, without raising the Chrome window.
-change("const inspect=async()=>{","""let shown=false,waitingSince=0,matched=false;
+change("const inspect=async()=>{","""let shown=false,waitingSince=0,matched=false,followed=false;
     const inspect=async()=>{""")
 change("state=access(r.db,c,p,e);","""state=access(r.db,c,p,e);
+      if(r.db==='pnas' && e.pnasLogin && state==='loading'){state='human';e.login=true;}
+      if(r.db==='pnas' && state==='loading' && e.pnasIndex && !followed && /^10\\.1073\\/pnas\\.[0-9a-z.-]+$/i.test(j.doi)){
+        followed=true;
+        if(proxy.inspect)await proxy.inspect(tab,'pnasArticle',j);
+        else await ev(tab,"location.hostname==='www.pnas.org' && location.pathname.startsWith('/toc/pnas/') && location.assign("+JSON.stringify('/doi/'+j.doi)+")",end);
+        return;
+      }
       if(proxy.inspect && ['wiley','sciencedirect'].includes(r.db)){
         matched=!!e.matches;
         if(!shown && !r.resumeTab && ['human','loading'].includes(state)){
@@ -112,4 +121,16 @@ change("const human=e.human || state==='human';","""if(proxy.inspect && e.code==
         e=problem(state==='human'?'publisher_verification':matched?'manual_pdf':'manual_check',tab,{human:true});
       }
       const human=e.human || state==='human';""")
+change("springer:e.springer, nature:e.nature,", "springer:e.springer, nature:e.nature, pnas:e.pnas,")
+page_js=(root/'chrome/page.js').read_text()
+excerpt=page_js[page_js.index('function natureExcerpt('):page_js.index(' const p={}')]
+change("export function evidence(doi,title) {", "export function evidence(doi,title) {\n"+excerpt)
+change("nature:hrefs.some", """natureExcerpt:natureExcerpt(doi,title),
+    pnasIndex:location.hostname==='www.pnas.org' && location.pathname.startsWith('/toc/pnas/') && !actual,
+    pnas:location.hostname==='www.pnas.org' && actual.toLowerCase()===doi.toLowerCase() && !/get full access to this article|purchase, subscribe, or recommend this article/i.test(text),
+    pnasLogin:location.hostname==='www.pnas.org' && /get full access to this article|purchase, subscribe, or recommend this article/i.test(text),
+    nature:hrefs.some""")
+change("const end=Date.now()+Math.min(45000,left);","const end=Date.now()+Math.min(['wiley','sciencedirect','nature'].includes(r.db)?73000:45000,left);")
+change("const probe=get(r.db)?.build", "const probe=(r.db==='pnas'?null:get(r.db))?.build")
+change("return {tab,host:c.host,proof:", "return {tab,natureExcerpt:e.natureExcerpt,host:c.host,proof:")
 (v/'scripts/browser-queue.mjs').write_text(source)

@@ -138,7 +138,10 @@ export async function importPDF({folder,id,file},b=browser){
 async function handle(cmd){
  try{
   if(cmd.command==='stop'){
-   if(abort){browser.stopping=true;abort.abort()}
+   if(abort){
+    browser.stopping=true;abort.abort()
+    if(browser===profile)for(const tab of profile.tasks)profile.inspect(tab,'stopFile',{}, {},1500).catch(()=>{})
+   }
    return
   }
   if(cmd.command==='register'&&!abort){

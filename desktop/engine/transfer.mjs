@@ -13,7 +13,7 @@ const state=String.raw`(()=>{const s=document.title+" "+(document.body?.innerTex
 const safeSize=n=>Number.isSafeInteger(n)&&n>=5&&n<=300000000
 async function direct(b,tab,plan,left){
  const u=new URL(plan.url)
- if(u.protocol!=='https:'||!(u.hostname==='sage.cnpereading.com'||/(?:^|\.)ebscohost\.com$|(?:^|\.)ebsco\.com$/i.test(u.hostname)))throw fail('wrong_provider')
+ if(u.protocol!=='https:'||!((u.hostname==='www.pnas.org'&&/^\/doi\/pdf\/10\.1073\/pnas\.[0-9a-z.-]+$/i.test(u.pathname))||u.hostname==='sage.cnpereading.com'||/(?:^|\.)ebscohost\.com$|(?:^|\.)ebsco\.com$/i.test(u.hostname)))throw fail('wrong_provider')
  try{
   const meta=await b.evaluate(tab,`(async()=>{const r=await fetch(${JSON.stringify(u.href)},{credentials:${JSON.stringify(plan.credentials==='omit'?'omit':'same-origin')},signal:AbortSignal.timeout(${left()})});if(!r.ok)return 0;window.__tldPDF=new Uint8Array(await r.arrayBuffer());return window.__tldPDF.length})()`,left())
   if(!safeSize(meta))throw fail('download_failed')
@@ -84,7 +84,10 @@ export async function transfer({proxy:b,out,j,r,page,end,protect,owned,release})
  let bytes
  try{
   if(b.pdf)bytes=await b.pdf(page.tab,j,r,left)
-  else if(['ebsco','sage'].includes(r.db)){
+  else if(r.db==='pnas'){
+   if(!/^10\.1073\/pnas\.[0-9a-z.-]+$/i.test(j.doi))throw fail('wrong_provider')
+   bytes=await direct(b,page.tab,{url:'https://www.pnas.org/doi/pdf/'+j.doi},left)
+  }else if(['ebsco','sage'].includes(r.db)){
    const plan=await b.evaluate(page.tab,get(r.db).build({doi:j.doi}),left())
    if(!plan?.found||!plan.url)throw fail('strategy_target_not_found')
    bytes=await direct(b,page.tab,plan,left())
@@ -104,7 +107,7 @@ export async function transfer({proxy:b,out,j,r,page,end,protect,owned,release})
  if(bytes.subarray(0,4).toString()!=='%PDF')throw fail('invalid_pdf')
  fs.writeFileSync(file,bytes,{flag:'wx',mode:0o600})
  b.notify({type:'progress',id:j.id,status:'checking',db:r.db})
- const v=await verify(j,file)
+ const v=await verify(j,file,r.db==='nature'?page.natureExcerpt:undefined)
  if(v.identity)return {...v,verified:true,action:r.db,trigger:'automatic'}
  if(['doi_conflict','invalid_pdf'].includes(v.failure_reason)){
   const folder=path.join(out,'review')

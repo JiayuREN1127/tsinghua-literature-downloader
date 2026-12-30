@@ -14,6 +14,9 @@ button.primary{background:var(--purple);color:white;border-color:var(--purple);p
 button.primary:hover:not(:disabled){background:#422775}
 button.quiet{color:var(--purple);background:transparent;border:1px solid transparent}
 :focus-visible{outline:2px solid #446699;outline-offset:3px}
+#automatic{margin-top:23px;padding:15px 18px;border:1px solid var(--line);border-radius:12px;background:white}
+#automatic p{margin:2px 0 0;font-size:13px}
+#automatic .actions{gap:4px}
 #entry{max-width:850px;margin:clamp(45px,11vh,130px) auto 20px}
 .intro{text-align:center;margin-bottom:30px}.intro h2{font-size:28px}.intro p{font-size:15px}
 .inputs{display:grid;grid-template-columns:1fr 1fr;background:white;border-radius:18px;gap:28px;padding:30px;border:1px solid var(--line)}
