@@ -4,6 +4,10 @@ Download academic PDFs through a Chrome session that is already logged in to Tsi
 
 Chinese version: [README_CN.md](README_CN.md)
 
+## Standalone Chrome extension
+
+[Download TLD-Chrome-1.0.0.zip](https://github.com/JiayuREN1127/tsinghua-literature-downloader/raw/main/chrome-standalone/TLD-Chrome-1.0.0.zip), extract it, and load the folder containing `manifest.json` from `chrome://extensions` in Developer mode. Choose **清华文献下载器 · 独立版** in the Extensions menu. It uses the current profile to look up holdings and download authorized PDFs. PDF.js verifies the files locally. The extension runs independently of the desktop app and Node.js. See the [setup and usage guide](chrome-standalone/README.md).
+
 ## Origin
 
 This repository is adapted from [zju-literature-downloader](https://github.com/baihe26/zju-literature-downloader.git) by [@baihe26](https://github.com/baihe26), which was built for Zhejiang University. The Tsinghua version reworks it for Tsinghua University Library, Shuimu Scholar Search (水木学术搜索), and institutional access paths.

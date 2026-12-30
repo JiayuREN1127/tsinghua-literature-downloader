@@ -4,6 +4,10 @@
 
 英文版：[README.md](README.md)
 
+## Chrome 独立扩展
+
+[下载 TLD-Chrome-1.0.0.zip](https://github.com/JiayuREN1127/tsinghua-literature-downloader/raw/main/chrome-standalone/TLD-Chrome-1.0.0.zip) 并按[安装说明](chrome-standalone/README.md)加载到 Chrome。可以在浏览器中直接导入文献清单、查询清华馆藏和下载 PDF，使用内置 PDF.js 核验题名与 DOI。独立版无需启动 Mac 应用或安装 Node.js。
+
 ## 来源
 
 本仓库改编自 [zju-literature-downloader](https://github.com/baihe26/zju-literature-downloader.git)（[@baihe26](https://github.com/baihe26) 的浙江大学版）。清华版在此基础上重写，面向清华大学图书馆、水木学术搜索和机构访问路径。

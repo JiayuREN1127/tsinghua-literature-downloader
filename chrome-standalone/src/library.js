@@ -1,0 +1,193 @@
+import {routes,providerFor,resolver} from './routes.js'
+import {inPage} from './page.js'
+
+const delay=ms=>new Promise(r=>setTimeout(r,ms))
+const blocked=c=>c?.cas||c?.captcha||c?.cloudflare
+const gate='请在原页完成登录或验证，再点「继续」'
+const clean=s=>String(s||'').trim()
+export function holdings(links,row){
+ const normalized=links.map(l=>/^nature$/i.test(l.name.trim())?{...l,name:'Nature Journals',label:l.name}:l)
+ const choices=routes(normalized,row.year).map(l=>({...l,name:l.label||l.name}))
+ if(/^10\.1038\//i.test(row.doi))choices.sort((a,b)=>Number(b.db==='nature')-Number(a.db==='nature'))
+ return choices
+}
+export function allowed(db,host,doi){
+ const actual=providerFor(host)
+ return !!actual&&(actual===db||db==='springer'&&actual==='nature'&&/^10\.1038\//i.test(doi))
+}
+export function safePaper(link,db,host,row,pii){
+ try{
+  const u=new URL(link)
+  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hostname!==host||providerFor(host)!==db)return false
+  if(db==='sciencedirect'){
+   const id=u.pathname.match(/\/pii\/([a-z0-9]+)\/(?:pdfft|pdf)\/?$/i)?.[1]
+   return !!id&&id.toLowerCase()===pii?.toLowerCase()
+  }
+  return db==='wiley'&&['pdf','pdfdirect','epdf'].some(k=>decodeURIComponent(u.pathname).toLowerCase()==='/doi/'+k+'/'+row.doi.toLowerCase())
+ }catch{return false}
+}
+function titleOfArticle(){
+ return (document.querySelector('meta[name="citation_title"]')?.content||document.querySelector('h1')?.innerText||'').trim().slice(0,2000)
+}
+function followArticleLink(link){
+ const a=Array.from(document.links).find(l=>l.href===link)
+ if(!a)return false
+ // Let the publisher handle its own PDF link in an ordinary new tab.
+ if(a.target==='_blank'){a.click();return true}
+ const copy=document.createElement('a')
+ copy.href=a.href;copy.target='_blank';copy.rel='noopener'
+ document.body.append(copy);copy.click();copy.remove()
+ return true
+}
+export class Library {
+ constructor(windowId,report,io=chrome){
+  this.windowId=windowId;this.report=report;this.io=io;this.pages=new Map()
+  const drop=tab=>{for(const [key,v] of this.pages)if(v.tab===tab)this.pages.delete(key)}
+  io.tabs.onRemoved.addListener(drop)
+  io.tabs.onDetached.addListener(drop)
+ }
+ async owned(key){
+  const page=this.pages.get(key)
+  if(!page)return null
+  const t=await this.io.tabs.get(page.tab).catch(()=>null)
+  if(!t||t.incognito||t.windowId!==this.windowId||this.pages.get(key)!==page){
+   if(this.pages.get(key)===page)this.pages.delete(key)
+   return null
+  }
+  return page
+ }
+ async focus(key){
+  const p=await this.owned(key)
+  if(!p)return false
+  await this.io.tabs.update(p.tab,{active:true})
+  return true
+ }
+ async release(key){
+  const p=await this.owned(key)
+  if(p){
+   this.pages.delete(key)
+   await this.io.tabs.remove(p.tab).catch(()=>{})
+  }
+ }
+ async exec(row,op,extra={}){
+  const p=await this.owned(row.doi)
+  if(!p)throw Error('原页已关闭或移出下载窗口')
+  const m={op,doi:row.doi,title:row.title||row.doi,pii:row.pii,db:p.db,...extra}
+  const func=op==='title'?titleOfArticle:op==='link'?followArticleLink:inPage
+  const args=op==='link'?[extra.link]:op==='title'?[]:[m]
+  const v=await this.io.scripting.executeScript({target:{tabId:p.tab},world:'ISOLATED',func,args}).catch(()=>[])
+  if(this.pages.get(row.doi)!==p)throw Error('原页已移出下载窗口')
+  return v[0]?.result??null
+ }
+ async collect(row,signal){
+  const n=await this.exec(row,'pdf')
+  try{
+   if(!Number.isSafeInteger(n)||n<5||n>300000000)return null
+   const bytes=new Uint8Array(n)
+   for(let offset=0;offset<n;offset+=393216){
+    signal.throwIfAborted()
+    const raw=await this.exec(row,'chunk',{offset})
+    if(!raw)return null
+    const chunk=atob(raw)
+    if(chunk.length!==Math.min(393216,n-offset))return null
+    for(let i=0;i<chunk.length;i++)bytes[offset+i]=chunk.charCodeAt(i)
+   }
+   return bytes
+  }finally{await this.exec(row,'clear').catch(()=>{})}
+ }
+ async native(row,p,c,info,signal){
+  const link=await this.exec(row,'openPaper')
+  signal.throwIfAborted()
+  if(!safePaper(link,p.db,c.host,row,info.pii))return false
+  return !!await this.exec(row,'link',{link})
+ }
+ async run(row,signal,paused=new Set()){
+  const report=(state,note)=>this.report(row,state,note)
+  let p=await this.owned(row.doi)
+  if(!p){
+   if(this.pages.size>=14)return report('waiting','保留的任务页已满，请先处理已打开的文献')
+   report('busy','查询清华馆藏')
+   const t=await this.io.tabs.create({windowId:this.windowId,url:resolver(row.doi),active:false})
+   if(t.incognito||t.windowId!==this.windowId||!Number.isInteger(t.id))throw Error('无法创建文献标签页')
+   p={tab:t.id,db:null}
+   this.pages.set(row.doi,p)
+  }
+  const start=Date.now()
+  let shown=false,challengeAt=0,withoutArticle=0,missingAt=0
+  while(Date.now()-start<65000){
+   signal.throwIfAborted()
+   if(!p.db){
+    const service=await this.exec(row,'services')
+    if(!service||blocked(service[1])){
+     if(Date.now()-start>12000||blocked(service?.[1])){
+      await this.focus(row.doi)
+      return report('verify',gate)
+     }
+    }else{
+     const [links]=service
+     const choice=holdings(links,row)[0]
+     if(choice&&paused.has(choice.db)){
+      row.provider=choice.db
+      await this.release(row.doi)
+      return report('waiting','同平台首篇尚未通过核验，本轮暂缓')
+     }
+     if(choice){
+      signal.throwIfAborted()
+      if(!await this.exec(row,'select',{index:choice.index,name:choice.name}))throw Error('馆藏链接已更新，请重新检查')
+      row.provider=p.db=choice.db
+      report('busy','确认文章与访问权限')
+     }else if(Date.now()-start>15000){
+      return report('waiting','未匹配到覆盖该年份的支持平台，请查看馆藏原页')
+     }
+    }
+    await delay(500);continue
+   }
+   const data=await this.exec(row,'inspect')
+   if(!data){
+    missingAt ||= Date.now()
+    if(Date.now()-missingAt>14000){await this.focus(row.doi);return report('verify',gate)}
+    await delay(600);continue
+   }
+   missingAt=0
+   const [c,info,e]=data
+   if(!allowed(p.db,c.host,row.doi))return report('waiting','目标平台与馆藏不符，已暂停')
+   if(e.challenge||blocked(c)){
+    if(!shown){await this.focus(row.doi);shown=true}
+    challengeAt ||= Date.now()
+    if(Date.now()-challengeAt>15000)return report('verify',gate)
+    await delay(900);continue
+   }
+   if(e.wrong||e.denied)return report('waiting',e.wrong?'实际 DOI 与清单不符':'未确认本机构访问权限')
+   if(!e.matches){
+    withoutArticle ||= Date.now()
+    if(Date.now()-withoutArticle>12000)return report('waiting','尚未匹配到该文献，请查看原页')
+    await delay(700);continue
+   }
+   row.provider=p.db=providerFor(c.host)
+   if(!row.title)row.title=clean(await this.exec(row,'title'))
+   if(!row.title)return report('waiting','请补充题名后再核验')
+   if(!row.author&&e.author)row.author=e.author
+   if(!row.year&&e.year)row.year=Number(e.year)
+   const native=p.db==='wiley'||p.db==='sciencedirect'
+   if(native){
+    const available=p.db==='wiley'?info.fullAccess||(e.full&&e.tf):info.viewPdfLinks?.length
+    if(!available){
+     if(!shown){await this.focus(row.doi);shown=true}
+     withoutArticle ||= Date.now()
+     if(!e.login&&Date.now()-withoutArticle<6000){await delay(750);continue}
+     return report('verify','请在原页确认机构全文权限，再点「继续」')
+    }
+    if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」')
+    return report('manual','请从原页打开 PDF，保存后选「核验文件」')
+   }
+   if(e.login&&!e.full&&!e.nature&&!e.springer&&!e.oxford)return report('verify',gate)
+   signal.throwIfAborted()
+   report('busy','正在读取正文 PDF')
+   const bytes=await this.collect(row,signal)
+   signal.throwIfAborted()
+   if(!bytes)return report('manual','请在原页保存 PDF，再选「核验文件」')
+   return bytes
+  }
+  report('waiting','页面超时，已保留原页')
+ }
+}

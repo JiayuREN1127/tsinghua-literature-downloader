@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>清华文献下载器 · 独立版</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="desk.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+ <div class="brand"><img src="icon48.png" alt="" width="40" height="40"><h1>清华文献下载器</h1><span class="tag">独立版</span></div>
+ <nav><a href="https://tsinghua-primo.hosted.exlibrisgroup.com.cn/primo-explore/search?vid=86THU&amp;lang=zh_CN" target="_blank" rel="noopener">清华馆藏 ↗</a><button id="help" class="quiet">使用说明</button></nav>
+</div></header>
+<main class="wrap">
+ <section id="entry" aria-labelledby="newTitle">
+  <div class="intro"><h2 id="newTitle">导入文献</h2><p>在当前 Chrome 个人资料里查询清华馆藏，下载后核对题名与 DOI。</p></div>
+  <div class="inputs">
+   <button id="selectFile" class="drop">
+    <svg width="42" height="42" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h14l8 8v23H9zM23 4v9h8M20 29V17m-5 5 5-5 5 5"/></svg>
+    <strong>选择清单或拖入文件</strong><span>CSV、TSV、TXT、BibTeX、RIS、JSON</span>
+   </button>
+   <div class="paste"><label for="input">粘贴 DOI 或文献列表</label><textarea id="input" spellcheck="false" placeholder="每行一条，可直接粘贴 doi.org 链接"></textarea>
+    <div class="bar"><span class="minor">最多 1,000 条</span><button id="parse" class="primary">预览清单</button></div>
+   </div>
+  </div>
+  <p class="hint">清单仅在浏览器本机处理。勾选并开始下载后，才会向馆藏和出版商请求所选文献。</p>
+ </section>
+ <section id="queue" hidden aria-labelledby="queueTitle">
+  <div class="bar top"><div><h2 id="queueTitle">文献清单</h2><p id="summary"></p></div>
+  <div class="actions"><button id="clear">新建清单</button><button id="export">导出记录</button><button id="start" class="primary">下载所选</button><button id="stop" hidden>暂停任务</button></div></div>
+  <div class="tools">
+   <div class="actions"><label class="check"><input type="checkbox" id="selectAll">全选筛选结果</label><button id="reset" class="quiet">取消勾选</button></div>
+   <div class="actions"><select id="filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="pending">未开始</option><option value="busy">进行中</option><option value="verify">需登录或验证</option><option value="manual">待核验文件</option><option value="waiting">需检查</option><option value="verified">已核验</option></select>
+    <input type="search" id="search" aria-label="搜索清单" placeholder="题名、DOI 或编号"></div>
+  </div>
+  <div class="table"><div class="row cap" aria-hidden="true"><span>编号</span><span>文献与来源</span><span>当前状态</span><span>操作</span></div><div id="rows"></div></div>
+  <div class="bar bottom"><span id="range"></span><div class="actions"><button id="prev">上一页</button><button id="next">下一页</button></div></div>
+  <p class="hint">任务运行时请保留此页。出版商若要求验证，请本人在原页完成。保存到本机的 PDF 可直接拖到对应行核验。</p>
+ </section>
+ <p id="message" role="status" aria-live="polite"></p>
+</main>
+<input id="listFile" type="file" hidden accept=".csv,.tsv,.txt,.bib,.ris,.json">
+<input id="pdf" type="file" hidden accept="application/pdf,.pdf">
+<dialog id="guide"><h2>在 Chrome 里下载文献</h2><ol>
+<li>在日常使用的个人资料登录清华馆藏。导入清单后，勾选文献并点击「下载所选」。</li>
+<li>扩展会在这个窗口逐篇查询。需登录或验证时，点「原页」，完成后回到此页点「继续」。</li>
+<li>可直接读取的 PDF 核验通过后，扩展会请求 Chrome 保存文件。实际落盘情况请在 Chrome 下载记录中查看。</li>
+<li>部分出版商使用单独的文件页。请在该页保存 PDF，回到对应行点「核验文件」，或将文件拖到该行。原文件不会被改写。</li>
+<li>清单和进度保存在当前浏览器的本地存储。新建清单会移除旧记录，不会删除已下载的文件。关闭本页会停止任务。</li>
+</ol><button id="dismiss" class="primary">知道了</button></dialog>
+<dialog id="replace"><h2>开始新清单</h2><p>当前清单与进度将从此扩展中移除。已保存的文件和打开的文章页都会保留。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">新建清单</button></div></dialog>
+</body>
+</html>

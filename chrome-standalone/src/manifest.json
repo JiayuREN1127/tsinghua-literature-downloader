@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "清华文献下载器 · 独立版",
+  "version": "1.0.0",
+  "minimum_chrome_version": "136",
+  "description": "在当前 Chrome 个人资料中导入题录、查询馆藏、下载并核验 PDF。无需桌面应用。",
+  "incognito": "not_allowed",
+  "permissions": [
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://tsinghua.alma.exlibrisgroup.com.cn/*",
+    "https://*.onlinelibrary.wiley.com/*",
+    "https://*.sciencedirect.com/*",
+    "https://*.nature.com/*",
+    "https://link.springer.com/*",
+    "https://rd.springer.com/*",
+    "https://*.tandfonline.com/*",
+    "https://academic.oup.com/*",
+    "https://*.ebsco.com/*",
+    "https://*.proquest.com/*",
+    "https://sage.cnpereading.com/*",
+    "https://*.jstor.org/*"
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "清华文献下载器 · 独立版"
+  },
+  "background": {
+    "service_worker": "launcher.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self'; worker-src 'self'; base-uri 'none'; frame-src 'none'"
+  }
+}
