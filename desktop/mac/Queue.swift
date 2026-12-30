@@ -20,9 +20,13 @@ extension Desk {
             }else if m.complete && row.retryable && !row.doi.isEmpty {
                 HStack(spacing:10){
                     if m.gates.contains(row.doi.lowercased()){
-                        Button("验证页"){m.send(["command":"focus","doi":row.doi])}.help("回到这篇文章的专用 Chrome 原页")
+                        Button("验证页"){m.send(["command":"focus","doi":row.doi])}.help("回到这篇文章的 Chrome 原页")
                     }
-                    Button("浏览器打开"){m.openArticle(row)}.help("在默认浏览器中打开 DOI")
+                    if m.currentProfile && m.paired && m.gates.contains(row.doi.lowercased()) && !row.title.isEmpty {
+                        Button("打开 PDF"){m.send(["command":"openPaper","doi":row.doi,"title":row.title])}.help("在同一 Chrome 文献窗口打开原文提供的 PDF 链接")
+                    } else {
+                        Button("浏览器打开"){m.openArticle(row)}.help("在默认浏览器中打开 DOI")
+                    }
                     if !row.title.isEmpty {Button("导入 PDF"){m.importPDF(row)}.help("核对本机 PDF 并另存结果")}
                 }.font(.system(size:12)).foregroundStyle(purple).buttonStyle(.plain)
             }else{Color.clear.frame(width:24,height:10)}
@@ -45,7 +49,7 @@ extension Desk {
                 ["共 \(count) 篇",m.notice,skip>0 ? "\(skip) 篇缺少 DOI，点击铅笔补充" : "可编辑题名和 DOI"].filter{!$0.isEmpty}.joined(separator:"    ·    "))
             if m.running{ ProgressView(value:Double(m.verified+m.review+m.pending),total:Double(max(1,count))) }
             if m.complete && m.rows.contains(where:{$0.retryable && ($0.failure_reason=="publisher_verification" || $0.failure_reason=="manual_pdf" || m.gates.contains($0.doi.lowercased()))}){
-                Text("在「验证页」完成验证并保留标签页，重试时会检查原页。如果验证反复出现，可用「浏览器打开」下载后选择「导入 PDF」。").font(.system(size:12)).fixedSize(horizontal:false,vertical:true).padding(10).block(wash)
+                Text(m.currentProfile && !m.gates.isEmpty ? "在「验证页」完成验证，保留原页再重试。若需手动下载，点「打开 PDF」，在同一 Chrome 窗口保存文件后选择「导入 PDF」。" : "遇到验证时，请保留原页并在完成验证后重试。也可用「浏览器打开」下载后选择「导入 PDF」。").font(.system(size:12)).fixedSize(horizontal:false,vertical:true).padding(10).block(wash)
             }else if !m.attention.isEmpty{
                 HStack{
                     Text(m.attention).font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
@@ -71,7 +75,7 @@ extension Desk {
             }.frame(maxWidth:.infinity,maxHeight:.infinity).block()
             if !result{
                 destination
-                if m.rows.contains(where:{$0.title.isEmpty}) {Text("开始后，缺少题名的 DOI 会发送至 Crossref 查询。请先在专用 Chrome 中完成清华登录。").smallNote().fixedSize(horizontal:false,vertical:true)}
+                if m.rows.contains(where:{$0.title.isEmpty}) {Text("开始后，缺少题名的 DOI 会发送至 Crossref 查询。请确认所选浏览器的清华登录状态。").smallNote().fixedSize(horizontal:false,vertical:true)}
             }
             HStack{
                 if m.running {
@@ -86,8 +90,12 @@ extension Desk {
                 } else {
                     Button("返回输入"){m.page = .entry}.buttonStyle(ActionStyle())
                     Spacer()
-                    Button("打开清华登录"){m.login()}.buttonStyle(ActionStyle()).disabled(m.connecting)
-                    Button("开始下载 (\(count-skip))"){if skip>0{showSkip=true}else{m.run()}}.buttonStyle(ActionStyle(strong:true)).disabled(!ready || m.busy || !m.isReady)
+                    if m.needsChrome{
+                        Button("连接 Chrome"){m.page = .settings}.buttonStyle(ActionStyle(strong:true))
+                    }else{
+                        Button("打开清华登录"){m.login()}.buttonStyle(ActionStyle()).disabled(m.connecting)
+                    }
+                    Button("开始下载 (\(count-skip))"){if skip>0{showSkip=true}else{m.run()}}.buttonStyle(ActionStyle(strong:true)).disabled(!ready || m.busy || !m.isReady || m.needsChrome)
                 }
             }
         }.confirmationDialog("停止任务？",isPresented:$showStop,titleVisibility:.visible){

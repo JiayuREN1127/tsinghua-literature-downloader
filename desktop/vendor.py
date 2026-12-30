@@ -69,4 +69,47 @@ change("const file=path.resolve(out,j.path);"+source.split('const file=path.reso
     return result;
   }
 """)
+# The profile extension accepts a fixed set of operations, never JavaScript.
+for lhs,op in [
+    ("const [a,c]=await ev(tab,", "services"),
+    ("const [links,c]=await ev(tab,", "services"),
+    ("const c=await ev(tab,", "classify"),
+    ("const [c,p,e]=await ev(tab,", "inspect"),
+    ("const live=await ev(target,", "live"),
+    ("const moved=await ev(tab,", "select")
+]:
+    tab="target" if op=="live" else "tab"
+    args="{index:service.index,name:r.name}" if op=="select" else "{}"
+    rpc=f"proxy.inspect?await proxy.inspect({tab},'{op}',j,{args},Math.min(4000,time(end))):"
+    change(lhs,lhs.replace('=await ev','='+rpc+'await ev'))
+change("const url=directURL(j,r);","const url=proxy.inspect?null:directURL(j,r);")
+change("let tab,state='loading',humanSince=0,gateReason;", "let tab,state='loading',humanSince=0,gateReason,unavailable=0;")
+change("const c=proxy.inspect?await proxy.inspect(tab,'classify',j,{},Math.min(4000,time(end)))",
+       """const c=proxy.inspect?await proxy.inspect(tab,'classify',j,{},Math.min(4000,time(end))).catch(err=>{
+            if(err.message!=='page_unavailable')throw err;
+            unavailable ||= Date.now();
+            if(Date.now()-unavailable>10000)throw problem('login_or_verification',tab,{human:true});
+            return {};
+          })""")
+# A hidden publisher tab may defer the article toolbar or verification.
+# Activate the tab inside our window once, without raising the Chrome window.
+change("const inspect=async()=>{","""let shown=false,waitingSince=0,matched=false;
+    const inspect=async()=>{""")
+change("state=access(r.db,c,p,e);","""state=access(r.db,c,p,e);
+      if(proxy.inspect && ['wiley','sciencedirect'].includes(r.db)){
+        matched=!!e.matches;
+        if(!shown && !r.resumeTab && ['human','loading'].includes(state)){
+          shown=true;
+          await proxy.inspect(tab,'show');
+        }
+        if(state==='loading'){
+          waitingSince ||= Date.now();
+          if(Date.now()-waitingSince>12000)throw problem(matched?'manual_pdf':'manual_check',tab,{human:true});
+        }else waitingSince=0;
+      }""")
+change("if(r.resumeTab || Date.now()-humanSince>8000)", "if(r.resumeTab || Date.now()-humanSince>(proxy.inspect?18000:8000))")
+change("const human=e.human || state==='human';","""if(proxy.inspect && e.code==='page_timeout' && tab && ['wiley','sciencedirect'].includes(r.db)){
+        e=problem(state==='human'?'publisher_verification':matched?'manual_pdf':'manual_check',tab,{human:true});
+      }
+      const human=e.human || state==='human';""")
 (v/'scripts/browser-queue.mjs').write_text(source)

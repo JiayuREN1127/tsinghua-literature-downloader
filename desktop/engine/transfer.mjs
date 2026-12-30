@@ -83,7 +83,8 @@ export async function transfer({proxy:b,out,j,r,page,end,protect,owned,release})
  const dir=path.join(out,'.transfers')
  let bytes
  try{
-  if(['ebsco','sage'].includes(r.db)){
+  if(b.pdf)bytes=await b.pdf(page.tab,j,r,left)
+  else if(['ebsco','sage'].includes(r.db)){
    const plan=await b.evaluate(page.tab,get(r.db).build({doi:j.doi}),left())
    if(!plan?.found||!plan.url)throw fail('strategy_target_not_found')
    bytes=await direct(b,page.tab,plan,left())

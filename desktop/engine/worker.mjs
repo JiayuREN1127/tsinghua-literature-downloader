@@ -5,13 +5,16 @@ import {fileURLToPath} from 'node:url'
 import {readInput,enrich} from './import.mjs'
 import {keepVerificationPages} from './verification.mjs'
 import {verify} from './verify.mjs'
+import {Profile,install,registered} from './profile.mjs'
 import {Browser,home,library} from './bridge.mjs'
 import {browserQueue} from './vendor/scripts/browser-queue.mjs'
 import {history} from './vendor/scripts/route-history.mjs'
 import {schedule,pool} from './vendor/scripts/scheduler.mjs'
 
 const notify=value=>process.stdout.write(JSON.stringify(value)+'\n')
-const browser=new Browser(notify)
+const legacy=new Browser(notify)
+const profile=new Profile(notify)
+let browser=profile
 let abort=null
 const root=path.join(home,'recent.json')
 const data=x=>JSON.stringify(x,null,2)+'\n'
@@ -84,7 +87,7 @@ export async function run(cmd,b,signal,send=notify,makeIO=browserQueue){
  for(const j of results){
   const reason=j.attempts.at(-1)?.reason
   if(j.status==='unresolved' && j.attempts.length)j.source_database=j.attempts.at(-1).db
-  if(j.status==='unresolved'&&j.failure_reason==='awaiting_user'&&['institution_login','publisher_login','publisher_verification','manual_pdf','inline_pdf'].includes(reason))j.failure_reason=reason
+  if(j.status==='unresolved'&&j.failure_reason==='awaiting_user'&&['institution_login','publisher_login','publisher_verification','manual_check','manual_pdf','inline_pdf'].includes(reason))j.failure_reason=reason
   if(j.status==='unresolved'&&halted())j.failure_reason=b.active?'cancelled':'chrome_closed'
   else if(j.status==='unresolved'&&j.failure_reason==='routes_exhausted')j.failure_reason=j.attempts.at(-1)?.reason||j.failure_reason
  }
@@ -138,9 +141,31 @@ async function handle(cmd){
    if(abort){browser.stopping=true;abort.abort()}
    return
   }
+  if(cmd.command==='register'&&!abort){
+   const folder=install()
+   await profile.listen()
+   notify({type:'registered',folder})
+   return
+  }
+  if(cmd.command==='mode'&&!abort){
+   browser=cmd.profile===false?legacy:profile
+   notify({type:'browser',connected:browser.active,gates:activeDOIs(browser)})
+   return
+  }
+  if(cmd.command==='disconnect'&&!abort){profile.disconnect();return}
   if(['login','vpn','settings'].includes(cmd.command)){
    const url=cmd.command==='vpn'?'https://webvpn.tsinghua.edu.cn/':cmd.command==='settings'?'chrome://settings/content/pdfDocuments':library
    await browser.open(url);notify({type:'browser',connected:true});return
+  }
+  if(cmd.command==='openPaper'&&!abort&&browser===profile){
+   const gate=[...profile.gates.values()].find(g=>g.doi===cmd.doi?.toLowerCase())
+   if(!gate||!await profile.tabExists(gate.tab))throw Error('原页已关闭或移出窗口。请重新查询馆藏。')
+   const ok=await profile.inspect(gate.tab,'openPaper',{doi:gate.doi,title:cmd.title},{db:gate.route.db},10000).catch(()=>false)
+   if(!ok){
+    await profile.focus(gate.tab)
+    throw Error('未找到匹配的 PDF 链接。请在原页检查机构权限和文章。')
+   }
+   return
   }
   if(cmd.command==='focus'){
    const tab=cmd.doi?[...browser.gates.values()].find(g=>g.doi===cmd.doi.toLowerCase())?.tab:browser.attention
@@ -166,11 +191,13 @@ async function handle(cmd){
   }
   if(cmd.command==='run'){
    abort=new AbortController();browser.stopping=false
-   try{await run(cmd,browser,abort.signal)}finally{abort=null;browser.stopping=false}
+   profile.locked=true
+   try{await run(cmd,browser,abort.signal)}finally{abort=null;browser.stopping=false;profile.locked=false}
   }
  }catch(e){
   const msg=String(e.message)
   notify({type:'error',command:cmd.command,message:/[\u3400-\u9fff]/.test(msg)&&msg.length<100&&!msg.includes('/')?msg:
+   cmd.command==='register'?'未能注册扩展，请检查应用位置和文件权限。':
    cmd.command==='parse'?'无法读取清单，请检查格式、标题行或编码。':
    cmd.command==='load'?'无法读取历史任务。':
    cmd.command==='importPDF'?'无法核验文件，请检查文件是否可读取。':
@@ -182,6 +209,8 @@ async function handle(cmd){
 if(process.argv[1] && fs.realpathSync(process.argv[1])===fs.realpathSync(fileURLToPath(import.meta.url))){
  const input=readline.createInterface({input:process.stdin})
  input.on('line',line=>{try{handle(JSON.parse(line))}catch{notify({type:'error',message:'无法解析指令。'})}})
- input.on('close',()=>{abort?.abort();process.exit(0)})
- notify({type:'ready',history:recent()})
+ input.on('close',()=>{abort?.abort();profile.shutdown();process.exit(0)})
+ let installed=registered()
+ if(installed)try{await profile.listen()}catch{installed=false}
+ notify({type:'ready',history:recent(),installed})
 }

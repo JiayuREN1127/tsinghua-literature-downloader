@@ -69,12 +69,12 @@ struct Desk: View {
             }
             nav(.settings,"连接与设置","slider.horizontal.3")
             Divider().padding(.vertical,9)
-            Button{m.login()} label:{
+            Button{if m.currentProfile {m.page = .settings}else{m.login()}} label:{
                 HStack(spacing:9){
                     Circle().fill(m.connected ? teal : grey.opacity(0.5)).frame(width:8,height:8)
                     VStack(alignment:.leading,spacing:4){
-                        Text(m.connecting ? "正在连接…" : m.connected ? "Chrome 已连接" : "打开清华登录").font(.system(size:13,weight:.medium))
-                        Text("文献专用窗口").smallNote()
+                        Text(m.connecting ? "正在连接…" : m.connected ? "Chrome 已连接" : m.currentProfile ? "连接 Chrome" : "打开清华登录").font(.system(size:13,weight:.medium))
+                        Text(m.currentProfile ? "当前个人资料" : "独立个人资料").smallNote()
                     }
                     Spacer()
                     Image(systemName:"arrow.up.right").foregroundStyle(grey)
@@ -184,17 +184,41 @@ struct Desk: View {
     var settings:some View{
         ScrollView{
             VStack(alignment:.leading,spacing:18){
-                heading("连接与设置","自动下载使用文献专用的 Chrome 窗口。连接成功后，仍需在浏览器内完成清华认证。")
+                heading("连接与设置","当前 Chrome 模式沿用你选择的个人资料。学校登录和出版商验证仍需本人完成。")
+                VStack(alignment:.leading,spacing:12){
+                    Picker("使用的浏览器",selection:Binding(get:{m.currentProfile},set:{m.chooseProfile($0)})){
+                        Text("当前 Chrome").tag(true)
+                        Text("独立 Chrome").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden().disabled(m.running || !m.isReady)
+                    if m.currentProfile{
+                        if m.paired{
+                            HStack{
+                                Label("已连接当前 Chrome 个人资料",systemImage:"checkmark.circle.fill").foregroundStyle(teal)
+                                Spacer()
+                                Button("断开连接"){m.send(["command":"disconnect"])}.buttonStyle(ActionStyle()).disabled(m.running)
+                            }
+                            Text("任务只操作新窗口中由下载器创建的文献标签页。切换个人资料前，请先断开连接。").smallNote()
+                        }else{
+                            Text(m.prepared ? "请在要使用的 Chrome 个人资料里点击「清华文献下载器 · Mac 助手」。" : "首次使用，请先准备本机组件和扩展文件夹。").font(.headline).fixedSize(horizontal:false,vertical:true)
+                            Text("首次安装时，打开 chrome://extensions，启用开发者模式，点「加载已解压的扩展程序」，选择访达中标出的文件夹。以后每次打开 Mac 应用，点击 Chrome 工具栏里的扩展即可连接。").fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                            Button(m.prepared ? "显示扩展文件夹" : "准备 Chrome 扩展"){m.prepareExtension()}.buttonStyle(ActionStyle(strong:true)).disabled(!m.isReady || m.running)
+                        }
+                    }else{
+                        Text("使用单独保存的浏览器资料，需单独登录。不会自动改用其他个人资料。").smallNote()
+                    }
+                }.padding(18).block()
                 VStack(alignment:.leading,spacing:12){
                     Label("清华馆藏访问",systemImage:"building.columns").font(.headline)
-                    Text("首次使用时打开专用 Chrome，登录水木学术搜索。校外访问可先登录 WebVPN。遇到验证码或使用条款，请在该窗口亲自处理。").fixedSize(horizontal:false,vertical:true)
+                    Text("可打开水木学术搜索检查登录状态。校外访问可先登录 WebVPN。").fixedSize(horizontal:false,vertical:true)
                     HStack{
                         Button("打开水木学术搜索"){m.login()}.buttonStyle(ActionStyle(strong:true))
                         Button("打开 WebVPN"){m.login("vpn")}.buttonStyle(ActionStyle())
-                    }.disabled(!m.isReady || m.connecting)
-                    Divider()
-                    Text("如果 Chrome 打开 PDF 预览而没有下载，请将专用窗口的 PDF 偏好设为「下载 PDF 文件」。").fixedSize(horizontal:false,vertical:true)
-                    Button("打开 PDF 设置"){m.login("settings")}.buttonStyle(ActionStyle()).disabled(m.connecting)
+                    }.disabled(!m.isReady || m.connecting || m.needsChrome)
+                    if !m.currentProfile{
+                        Divider()
+                        Text("如果 Chrome 打开 PDF 预览而没有下载，请将独立窗口的 PDF 偏好设为「下载 PDF 文件」。").fixedSize(horizontal:false,vertical:true)
+                        Button("打开 PDF 设置"){m.login("settings")}.buttonStyle(ActionStyle()).disabled(m.connecting)
+                    }
                 }.padding(18).block()
                 destination
                 HStack{
@@ -203,7 +227,7 @@ struct Desk: View {
                     Stepper("\(m.parallel) 篇",value:$m.parallel,in:1...10).onChange(of:m.parallel){_,v in UserDefaults.standard.set(v,forKey:"parallelism")}
                 }.padding(18).block().disabled(m.running)
                 Text("仅在下载时向清华馆藏及相关平台请求文献。题名缺失时会将 DOI 发给 Crossref。PDF 核验在本机进行。请只下载机构授权范围内的文献。").smallNote().fixedSize(horizontal:false,vertical:true)
-                Text("TLD for Mac  0.1.3     ·     下载引擎  v5.1.0").smallNote()
+                Text("TLD for Mac  0.2.0     ·     下载引擎  v5.1.0").smallNote()
             }.padding(1)
         }
     }

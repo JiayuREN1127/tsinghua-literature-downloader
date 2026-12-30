@@ -1,0 +1,158 @@
+// Serialized by chrome.scripting.executeScript. All operations are local,
+// fixed functions. No executable code or arbitrary fetch URL comes from the host.
+export async function inPage(m){
+ const host=location.hostname,origin=location.origin
+ const alma='tsinghua.alma.exlibrisgroup.com.cn'
+ const at=domain=>host===domain||host.endsWith('.'+domain)
+ const db=at('onlinelibrary.wiley.com')?'wiley':at('sciencedirect.com')?'sciencedirect':
+  at('nature.com')?'nature':['link.springer.com','rd.springer.com'].includes(host)?'springer':
+  at('tandfonline.com')?'tandfonline':host==='academic.oup.com'?'oxford':
+  at('ebsco.com')?'ebsco':at('proquest.com')?'proquest':host==='sage.cnpereading.com'?'sage':
+  at('jstor.org')?'jstor':''
+ if(location.protocol!=='https:'||(!db&&host!==alma))return null
+ if(m.op==='clear'){delete globalThis.__tldDocument;return true}
+ if(m.op==='chunk'){
+  const bytes=globalThis.__tldDocument
+  if(!bytes||!Number.isInteger(m.offset)||m.offset<0||m.offset>=bytes.length)return null
+  const part=bytes.subarray(m.offset,m.offset+393216)
+  let text=''
+  for(let i=0;i<part.length;i+=8192)text+=String.fromCharCode(...part.subarray(i,i+8192))
+  return btoa(text)
+ }
+ const text=document.body?.innerText||'',head=text.slice(0,3500)
+ const cloudflare=/just a moment|client challenge/i.test(document.title)||/checking your browser|performing security verification|正在进行安全验证/i.test(head)
+ const captcha=/verify you are human|are you a robot|captcha challenge|人机验证/i.test(head)
+ const cas=/统一身份认证|Central Authentication Service/i.test(head)
+ const access=/access provided by.*tsinghua|brought to you by.*tsinghua|full access|清华大学/i.test(head)
+ const c={host,cloudflare,captcha,cas,access}
+ const challenge=cloudflare||captcha||cas
+ if(m.op==='classify')return c
+ const links=[...document.links]
+ const validService=a=>a&&/^https:\/\/tsinghua\.alma\.exlibrisgroup\.com\.cn\/view\/action\/uresolver/i.test(a.href)
+ const name=a=>(a.innerText||'').trim().slice(0,140)
+ if(m.op==='services'){
+  if(host!==alma||challenge)return [[],c]
+  const items=links.map((a,index)=>({a,index})).filter(({a})=>validService(a)&&!/license|show all|show less/i.test(name(a))).slice(0,40)
+  let pos=0
+  return [items.map(({a,index},i)=>{
+   const label=name(a),start=text.indexOf(label,pos)
+   let coverage=''
+   if(start>=0){
+    pos=start+label.length
+    const end=items[i+1]?text.indexOf(name(items[i+1].a),pos):-1
+    coverage=text.slice(pos,end<0?pos+420:end).split(/public notes|https?:/i)[0].trim().slice(0,420)
+   }
+   return {name:label,index,coverage}
+  }),c]
+ }
+ if(m.op==='select'){
+  const a=links[m.index]
+  if(host!==alma||challenge||!validService(a)||name(a)!==m.name)return false
+  location.assign(a.href);return true
+ }
+ if(!m.doi||!m.title||!db)return null
+ const meta=k=>document.querySelector('meta[name="'+k+'"]')?.content?.trim()||''
+ const actual=(meta('citation_doi')||meta('dc.identifier').match(/10\.\d{4,9}\/\S+/i)?.[0]||'').replace(/^https?:\/\/(?:dx\.)?doi\.org\//i,'').toLowerCase()
+ const norm=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
+ const heading=meta('citation_title')||document.querySelector('h1')?.innerText||document.title
+ const doi=m.doi.toLowerCase(),title=norm(m.title)
+ const named=title.length>=12 && [heading,document.title,head].some(v=>norm(v).includes(title))
+ const matches=actual?actual===doi:named||head.toLowerCase().includes(doi)
+ const e={matches,wrong:!!actual&&!matches,challenge,
+  denied:/no full text available|access denied|content is not available within/i.test(head),
+  login:/log in via an institution|sign in through your institution|登录您的机构/i.test(head),
+  search:/^search results/i.test(document.title),
+  author:meta('citation_author').slice(0,120),year:meta('citation_publication_date').match(/\b(?:19|20)\d\d\b/)?.[0],
+  full:access||/open access/i.test(head)}
+ if(db==='wiley'&&!/full access/i.test(text)&&/get access to the full version|access through tsinghua university|institutional login|log in via your institution/i.test(head))e.login=true
+ if(m.op==='live')return [host,e]
+ const p={}
+ let url=''
+ const find=rx=>links.find(a=>rx.test(a.href))?.href||''
+ const escaped=m.doi.split('/').map(encodeURIComponent).join('/')
+ if(db==='wiley'){
+  p.fullAccess=/full access/i.test(text)
+  e.tf=!!find(/\/doi\/(?:e?pdf|pdfdirect)\//)
+  url=origin+'/doi/pdfdirect/'+escaped+'?download=true'
+ }else if(db==='sciencedirect'){
+  p.pii=m.pii||location.pathname.match(/\/pii\/([a-z0-9]+)/i)?.[1]
+  const pdfLinks=links.filter(a=>/view\s*pdf|download\s*pdf/i.test([a.innerText,a.textContent,a.getAttribute?.('aria-label')].join(' ')))
+  url=pdfLinks.find(a=>{
+   if(!p.pii||!a.href)return false
+   try{
+    const u=new URL(a.href)
+    const id=u.pathname.match(/\/pii\/([a-z0-9]+)\/(?:pdfft|pdf)\/?$/i)?.[1]
+    return u.origin===origin&&!u.username&&!u.password&&id?.toUpperCase()===p.pii.toUpperCase()
+   }catch{return false}
+  })?.href
+  p.viewPdfLinks=url?[{matchesPii:true}]:[]
+ }else if(db==='nature'){
+  url=links.find(a=>a.href.includes('/articles/'+m.doi.split('/')[1]+'.pdf')&&a.getClientRects().length)?.href
+  e.nature=!!url
+ }else if(db==='springer'){
+  url=links.find(a=>a.href.toLowerCase().includes('/content/pdf/'+doi+'.pdf'))?.href
+  e.springer=!!url
+ }else if(db==='oxford'){
+  url=find(/\/article-pdf\//);e.oxford=!!url
+ }else if(db==='tandfonline'){
+  e.tf=!!find(/\/doi\/(?:e?pdf|pdfdirect)\//);url=origin+'/doi/pdf/'+escaped+'?download=true'
+ }else if(db==='proquest'){
+  url=find(/^https:\/\/media\.proquest\.com\/media\/hms\/(PFT|OBJ)\//i)
+  e.anchor=!!url
+ }else if(db==='ebsco'){
+  url=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/.*cds\/retrieve\?/i.test(u))
+  p.hasRecord=matches;e.cds=!!url
+ }else if(db==='sage'){
+  for(const sc of document.scripts){
+   const hit=sc.textContent.match(/\/storage\/sage\/journal\/[^"'\\\s]+\.pdf/i)
+   if(hit){url=origin+hit[0];break}
+  }
+  p.isChinaMirror=true;p.pdfPath=!!url
+ }else if(db==='jstor'){
+  const id=location.pathname.match(/\/stable\/(\d+)/)?.[1]
+  if(id)url=origin+'/stable/pdf/'+id+'.pdf'
+  p.pdfUrl=!!url
+  if(document.querySelector('terms-and-conditions-pharos-button'))e.challenge=true
+ }
+ if(m.op==='inspect')return [c,p,e]
+ // Only a user click in the Mac queue requests the article's own link.
+ // The extension opens it in Chrome. No URL is forwarded to the native host.
+ if(m.op==='openPaper'){
+  if(!matches||e.challenge||e.denied||db!==m.db)return null
+  if(db==='sciencedirect')return url||null
+  if(db!=='wiley')return null
+  for(const path of ['pdf','pdfdirect','epdf']){
+   const a=links.find(a=>{
+    try{
+     const u=new URL(a.href)
+     return u.origin===origin&&!u.username&&!u.password&&
+      decodeURIComponent(u.pathname).toLowerCase()==='/doi/'+path+'/'+doi
+    }catch{return false}
+   })
+   if(a)return a.href
+  }
+  return null
+ }
+ if(m.op!=='pdf'||db!==m.db||!matches||e.challenge||e.denied||!url)return 0
+ const target=new URL(url)
+ if(target.protocol!=='https:'||target.username||target.password)return 0
+ if(target.origin!==origin&&!(db==='ebsco'||db==='proquest'&&target.hostname==='media.proquest.com'||
+  db==='sciencedirect'&&/(^|\.)sciencedirectassets\.com$/.test(target.hostname)))return 0
+ try{
+  const r=await fetch(target.href,{credentials:db==='ebsco'?'omit':'same-origin',signal:AbortSignal.timeout(26000)})
+  if(!r.ok||!r.body||/html/i.test(r.headers.get('content-type')||'')||Number(r.headers.get('content-length'))>300000000)return 0
+  const reader=r.body.getReader(),parts=[]
+  let size=0
+  for(;;){
+   const {done,value}=await reader.read()
+   if(done)break
+   size+=value.byteLength
+   if(size>300000000){await reader.cancel();return 0}
+   parts.push(value)
+  }
+  const data=new Uint8Array(await new Blob(parts).arrayBuffer())
+  if(String.fromCharCode(...data.subarray(0,4))!=='%PDF')return 0
+  globalThis.__tldDocument=data
+  return data.length
+ }catch{return 0}
+}

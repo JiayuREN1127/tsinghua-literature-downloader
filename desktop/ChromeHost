@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+res=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
+unset NODE_OPTIONS NODE_PATH
+exec "$res/../Helpers/node" "$res/Engine/host.mjs" "$@"

@@ -34,14 +34,14 @@ struct Paper: Codable, Identifiable {
         return [
             "metadata_missing":"未获取到题名，可手动补充", "no_supported_holding":"未找到支持的馆藏入口",
             "awaiting_user":"需要在 Chrome 中完成验证", "provider_cooldown":"该平台本轮已暂停",
-            "cancelled":"已停止", "chrome_closed":"专用窗口已关闭", "no_access":"未确认访问权限",
+            "cancelled":"已停止", "chrome_closed":"Chrome 连接已断开", "not_owned":"标签页已关闭或移出窗口", "no_access":"未确认访问权限",
             "insufficient_identity":"请人工核对 PDF", "doi_conflict":"DOI 冲突，已隔离", "invalid_pdf":"PDF 无效",
             "inline_pdf":"请将专用 Chrome 的 PDF 设置改为下载", "paper_timeout":"处理超时",
             "page_timeout":"页面加载超时", "transfer_timeout":"传输超时", "article_mismatch":"文章不匹配",
             "strategy_target_not_found":"没有找到下载入口", "wrong_provider":"馆藏跳转到非预期平台",
             "institution_login":"需要完成机构登录", "publisher_verification":"需要完成出版商验证",
             "publisher_login":"需要在出版商网站确认机构权限",
-            "manual_pdf":"请在原页完成下载并导入 PDF", "verification_closed":"验证页已关闭"
+            "manual_check":"请在原页检查文章与访问权限", "manual_pdf":"请在原页完成下载并导入 PDF", "verification_closed":"验证页已关闭"
         ][code] ?? code
     }
 }
@@ -62,6 +62,18 @@ class Store:ObservableObject {
     @Published var output=UserDefaults.standard.string(forKey:"destination") ?? FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask).first!.path
     @Published var folder=""
     @Published var connected=false
+    @Published var currentProfile=true
+    @Published var paired=false
+    @Published var prepared=false
+    var needsChrome:Bool {currentProfile && !paired}
+    func chooseProfile(_ current:Bool){
+        guard !running else{return}
+        currentProfile=current;attention="";gates=[];connected=current && paired
+        send(["command":"mode","profile":current])
+    }
+    func prepareExtension(){
+        if !running {send(["command":"register"])}
+    }
     @Published var isReady=false
     @Published var running=false
     @Published var stopping=false
@@ -137,8 +149,16 @@ class Store:ObservableObject {
         if type=="error" || type=="loaded"{importing=false}
         if let h=read("history",[Recent].self){history=h}
         switch type {
-        case "ready": isReady=true
-        case "browser": connected=o["connected"] as? Bool ?? false;connecting=false;if !connected{gates=[];attention=""}
+        case "ready": isReady=true;prepared=o["installed"] as? Bool ?? false
+        case "registered":
+            prepared=true
+            if let path=o["folder"] as? String {NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)])}
+        case "profile":
+            paired=o["connected"] as? Bool ?? false
+            if currentProfile{connected=paired;connecting=false;if !paired{gates=[];attention=""}}
+        case "browser":
+            connected=currentProfile ? paired : (o["connected"] as? Bool ?? false)
+            connecting=false;if !connected{gates=[];attention=""}
         case "parsed","loaded","begin","done":
             busy=false
             if let list=read("papers",[Paper].self){
@@ -159,7 +179,7 @@ class Store:ObservableObject {
                 rows[i].status=o["status"] as? String ?? "pending"
             }
         case "attention":
-            attention=(o["reason"] as? String)=="inline_pdf" ? "请在专用 Chrome 的 PDF 设置中选择「下载 PDF 文件」，然后重试。" : "请在专用 Chrome 完成验证并保留标签页。任务结束后可继续。"
+            attention=(o["reason"] as? String)=="inline_pdf" ? "请在专用 Chrome 的 PDF 设置中选择「下载 PDF 文件」，然后重试。" : "请在下载窗口中完成验证并保留标签页。任务结束后可继续。"
         case "error":
             if o["command"] as? String == "run"{running=false;stopping=false}
             busy=false;connecting=false;error=o["message"] as? String ?? "操作失败。"
@@ -185,6 +205,7 @@ class Store:ObservableObject {
         if p.runModal() == .OK,let url=p.url{output=url.path;UserDefaults.standard.set(output,forKey:"destination")}
     }
     func login(_ action:String="login"){
+        if needsChrome {page = .settings;return}
         connecting=true;send(["command":action])
         DispatchQueue.main.asyncAfter(deadline:.now()+15){[weak self] in self?.connecting=false}
     }
@@ -203,6 +224,7 @@ class Store:ObservableObject {
         send(["command":"importPDF","id":row.id,"folder":folder,"file":url.path])
     }
     func run(){
+        if needsChrome {page = .settings;return}
         guard !running,let papers=json(rows) else{return}
         running=true;attention="";notice="";filter=0
         send(["command":"run","papers":papers,"output":output,"parallel":parallel])

@@ -52,7 +52,7 @@ export function keepVerificationPages(io,b){
  io.acquire=async(j,r,...args)=>{
   try{return await acquire(j,r,...args)}
   catch(e){
-   remember(j,r,e,e.tab!==args[0]?.tab)
+   remember(j,r,e,e.code==='manual_pdf'||e.tab!==args[0]?.tab)
    if(e.human && e.tab!==args[0]?.tab && supported(r.db) && e.code!=='inline_pdf')e.code='manual_pdf'
    throw e
   }
