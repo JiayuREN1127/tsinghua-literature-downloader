@@ -17,6 +17,20 @@ test('paste, malformed input, deduplication',()=>{
  assert.equal(v.papers[1].status,'missing_doi')
  assert.throws(()=>readInput({text:''}))
 })
+test('article links and Chinese newsletter headers',()=>{
+ const file=path.join(dir,'newsletter.csv')
+ fs.writeFileSync(file,'\uFEFF标题,期刊简称,发表日期,作者（邮件原文）,DOI,文章链接\r\n'+
+  '"Sample, One",XX,2025-04-02,"Lin Wu, Yu Li",N/A,https://doi.org/10.1000/demo\r\n'+
+  'Two,YY,2024-05-06,,10.1000/two,https://doi.org/10.1000/other\r\n'+
+  'Duplicate,,,,,https://doi.org/10.1000/DEMO')
+ const {papers,duplicates}=readInput({file})
+ assert.equal(duplicates,1)
+ assert.equal(papers.length,2)
+ const {doi:id,title:t,journal,year,author}=papers[0]
+ assert.deepEqual([id,t,journal,year,author],[doi,'Sample, One','XX',2025,'Lin Wu'])
+ assert.equal(papers[1].author,'')
+ assert.equal(papers[1].doi,'10.1000/two')
+})
 for(const [ext,data] of [
  ['csv','DOI,title\n10.1000/demo,"One & Two"'],['tsv','doi\t题名\n10.1000/demo\tOne & Two'],
  ['ris','TY  - JOUR\nTI  - One & Two\nDO  - 10.1000/demo\nER  - '],

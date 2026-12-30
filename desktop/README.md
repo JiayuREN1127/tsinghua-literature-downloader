@@ -1,8 +1,8 @@
 # 安装与使用
 
-清华文献下载器 0.1.0 是课题组测试版本，支持 macOS 14 及以上的 Apple 芯片和 Intel Mac。需要安装 Google Chrome。使用说明见 [使用说明.txt](使用说明.txt)，可用 [文献清单示例.csv](文献清单示例.csv) 试导入。
+清华文献下载器 0.1.1 是课题组测试版本，支持 macOS 14 及以上的 Apple 芯片和 Intel Mac。需要安装 Google Chrome。使用说明见 [使用说明.txt](使用说明.txt)，可用 [文献清单示例.csv](文献清单示例.csv) 试导入。
 
-构建产物位于 `dist/TLD-0.1.0-macOS-universal.dmg`，另附 SHA-256 校验值。安装包采用本机临时签名，未使用 Developer ID，未经 Apple 公证。请勿将其称作学校官方应用。分发包不包含账号、个人文件或浏览记录。
+构建产物位于 `dist/TLD-0.1.1-macOS-universal.dmg`，另附 SHA-256 校验值。安装包采用本机临时签名，未使用 Developer ID，未经 Apple 公证。请勿将其称作学校官方应用。分发包不包含账号、个人文件或浏览记录。
 
 # 构建和测试
 

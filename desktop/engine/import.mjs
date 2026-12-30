@@ -11,19 +11,27 @@ function clean(s){
   return v
 }
 const field = {
- doi:['doi','do','digitalobjectidentifier','doi号','文献doi','url'],
+ doi:['doi','do','digitalobjectidentifier','doi号','文献doi','doi链接','文章链接','文献链接','articleurl','url','链接'],
  title:['title','ti','t1','articletitle','标题','题名','文献标题','论文标题','篇名'],
- author:['author','authors','au','a1','firstauthor','作者','第一作者'],
- year:['year','py','y1','date','publicationyear','publicationdate','年份','发表年份','年'],
- journal:['journal','jo','jf','t2','publicationtitle','source','期刊','期刊名','刊名'],
+ author:['author','authors','au','a1','firstauthor','作者','第一作者','作者(邮件原文)'],
+ year:['year','py','y1','date','publicationyear','publicationdate','年份','发表年份','年','发表日期','出版日期'],
+ journal:['journal','jo','jf','t2','publicationtitle','source','期刊','期刊名','刊名','期刊简称'],
  pii:['pii']
 }
-const label = s=>txt(s).toLowerCase().replace(/[\s_\-.]/g,'')
+const label = s=>txt(s).normalize('NFKC').toLowerCase().replace(/[\s_\-.]/g,'')
 function record(x){
  const pairs=Object.entries(x).map(([k,v])=>[label(k),txt(v)])
  const out={}
- for(const [k,keys] of Object.entries(field))out[k]=keys.map(key=>pairs.find(([name])=>name===key)?.[1]).find(Boolean)||''
- out.doi=clean(out.doi.match(DOI)?.[0]||'')
+ for(const [k,keys] of Object.entries(field)){
+  out[k]=''
+  for(const key of keys){
+   let value=pairs.find(([name])=>name===key)?.[1]
+   if(!value)continue
+   if(k==='doi')value=clean(value.match(DOI)?.[0]||'')
+   if(key==='作者(邮件原文)')value=value.split(',')[0].trim()
+   if(value){out[k]=value;break}
+  }
+ }
  out.year=Number(out.year.match(/(?:18|19|20)\d\d/)?.[0])||undefined
  out.author=out.author.split(/;| and /i)[0].trim().slice(0,300)
  out.journal=out.journal.slice(0,300)

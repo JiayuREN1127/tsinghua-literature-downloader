@@ -203,7 +203,7 @@ struct Desk: View {
                     Stepper("\(m.parallel) 篇",value:$m.parallel,in:1...10).onChange(of:m.parallel){_,v in UserDefaults.standard.set(v,forKey:"parallelism")}
                 }.padding(18).block().disabled(m.running)
                 Text("仅在下载时向清华馆藏及相关平台请求文献。题名缺失时会将 DOI 发给 Crossref。PDF 核验在本机进行。请只下载机构授权范围内的文献。").smallNote().fixedSize(horizontal:false,vertical:true)
-                Text("TLD for Mac  0.1.0     ·     下载引擎  v5.1.0").smallNote()
+                Text("TLD for Mac  0.1.1     ·     下载引擎  v5.1.0").smallNote()
             }.padding(1)
         }
     }
