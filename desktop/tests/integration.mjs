@@ -134,6 +134,114 @@ test('Actual scheduler + browser adapter + transfer + PDFKit + result files, sim
  assert.ok(!JSON.stringify(rows).includes('"tab":'))
 })
 
+test('Wiley and ScienceDirect keep separate pages, validate in place and never reload a challenge',async()=>{
+ const {keepVerificationPages}=await load('verification')
+ const {browserQueue}=await load('vendor/scripts/browser-queue')
+ class Session extends Mock {
+  gates=new Map()
+  passed=false
+  async tabExists(t){return this.tabs.has(t)}
+  async evaluate(t,js){
+   assert.ok(js.includes('return [c,'))
+   const host=this.tabs.get(t)
+   const challenge=!this.passed
+   return [{host,cloudflare:challenge},{fullAccess:true,viewPdfLinks:[{matchesPii:true}]},
+    {matches:true,challenge,wrong:this.wrong}]
+  }
+ }
+ const b=new Session()
+ const queue=()=>keepVerificationPages(browserQueue({out:dir,proxy:b,report:()=>{}}),b)
+ for(const [db,host] of [['wiley','onlinelibrary.wiley.com'],['sciencedirect','www.sciencedirect.com']]){
+  const tab=await b.create(host)
+  const j={doi:doi+db,title}
+  const route={db,name:db,index:1}
+  const first=keepVerificationPages({prepare:async()=>{throw Object.assign(Error(),{human:true,tab})}},b)
+  await assert.rejects(first.prepare(j,route))
+  const io=queue()
+  const [r]=await io.resolve(j,5000)
+  assert.equal(r.resumeTab,tab)
+  await assert.rejects(io.prepare(j,r,5000),{code:'publisher_verification'})
+  await io.finish()
+  assert.ok(b.tabs.has(tab))
+ }
+ assert.equal(b.gates.size,2)
+ b.passed=true
+ for(const [db,g] of [...b.gates]){
+  const io=queue(),j={doi:g.doi,title}
+  const [r]=await io.resolve(j,5000)
+  const page=await io.prepare(j,r,5000)
+  assert.equal(page.tab,g.tab)
+  await io.complete(page,true,'success',db)
+  await io.finish()
+ }
+ assert.equal(b.count,2)
+ assert.equal(b.tabs.size,0)
+ assert.equal(b.gates.size,0)
+})
+for(const [db,host,label] of [['wiley','sms.onlinelibrary.wiley.com','Wiley Online Library'],['sciencedirect','www.sciencedirect.com','Elsevier ScienceDirect']]){
+ test(db+' full queue: verification, unchanged challenge, same-tab success with PDFKit',async()=>{
+  class Session extends Mock{
+   gates=new Map()
+   phase=0
+   async tabExists(t){return this.tabs.has(t)}
+   async evaluate(t,js){
+    if(js.includes('readServices'))return [[{name:label,index:1}],{}]
+    if(js.includes('location.assign'))return true
+    if(js.startsWith('[location.hostname'))return [host,{matches:true}]
+    if(js.includes('return [c,'))return [{host},{fullAccess:true,viewPdfLinks:[{}]},{challenge:this.phase===1,matches:true}]
+    if(js.includes('navigate-download'))return {found:true,url:'https://'+host+'/test',mode:'navigate-download'}
+    return {host:'example.invalid',captcha:true}
+   }
+  }
+  const b=new Session(),events=[]
+  const again=async()=> (await run({papers:[paper],output:dir},b,new AbortController().signal,x=>events.push(x)))[0]
+  assert.equal((await again()).status,'unresolved')
+  assert.deepEqual(events.at(-1).gates,[doi])
+  const count=b.count,tab=b.gates.get(db).tab
+  b.phase=1
+  assert.equal((await again()).failure_reason,'publisher_verification')
+  assert.equal(b.count,count)
+  assert.equal(b.gates.get(db).tab,tab)
+  b.phase=2
+  const result=await again()
+  assert.equal(result.status,'success')
+  assert.equal(result.identity,'doi_title')
+  assert.equal(result.source_database,db)
+  assert.equal(b.count,count+1)
+  assert.equal(b.tabs.size,0)
+  assert.deepEqual(events.at(-1).gates,[])
+  assert.ok(!JSON.stringify(result).includes('resumeTab'))
+ })
+}
+test('A closed tab is not reused and an unrelated DOI cannot take over a retained tab',async()=>{
+ const {keepVerificationPages}=await load('verification')
+ const b={gates:new Map([['wiley',{doi,tab:'retained',route:{db:'wiley'}}]]),tabExists:async()=>true}
+ const io=keepVerificationPages({resolve:async()=>['fresh'],prepare:async()=>assert.fail()},b)
+ await assert.rejects(io.prepare({...paper,doi:'10.1000/other'},{db:'wiley'}),{code:'awaiting_user'})
+ b.tabExists=async()=>false
+ assert.deepEqual(await io.resolve(paper),['fresh'])
+ assert.equal(b.gates.size,0)
+})
+test('Import an authorized local PDF only after identity checks, preserving source and prior result',async()=>{
+ const {importPDF}=await load('worker')
+ const e=[]
+ await run({papers:[paper,{doi:'10.1000/other',title}],output:dir},new Mock(),new AbortController().signal,v=>e.push(v),()=>({resolve:async()=>[]}))
+ const folder=e.at(-1).folder
+ const original=fs.readFileSync(path.join(folder,'results.json'),'utf8')
+ const root=path.join(dir,'Library/Application Support/TLD')
+ fs.mkdirSync(root,{recursive:true})
+ fs.writeFileSync(path.join(root,'recent.json'),JSON.stringify([{folder}]))
+ const cmd={folder,id:'P001',file:path.join(dir,'wrong.pdf')}
+ await assert.rejects(importPDF(cmd),/未通过/)
+ assert.ok(fs.existsSync(cmd.file))
+ const result=await importPDF({...cmd,file:path.join(dir,'good.pdf')})
+ assert.notEqual(result.folder,folder)
+ assert.equal(result.papers[0].identity,'doi_title')
+ assert.equal(result.papers[0].trigger,'manual')
+ assert.equal(result.papers[1].status,'unresolved')
+ assert.equal(JSON.parse(fs.readFileSync(path.join(result.folder,'retry.json'))).length,1)
+ assert.equal(fs.readFileSync(path.join(folder,'results.json'),'utf8'),original)
+})
 test('command-line worker starts through an alias and loads the included sample',async()=>{
  const {execFileSync}=await import('node:child_process')
  const alias=path.join(dir,'Engine Alias')

@@ -184,7 +184,7 @@ struct Desk: View {
     var settings:some View{
         ScrollView{
             VStack(alignment:.leading,spacing:18){
-                heading("连接与设置","应用只使用文献专用的 Chrome 窗口。连接成功后，仍需在浏览器内完成清华认证。")
+                heading("连接与设置","自动下载使用文献专用的 Chrome 窗口。连接成功后，仍需在浏览器内完成清华认证。")
                 VStack(alignment:.leading,spacing:12){
                     Label("清华馆藏访问",systemImage:"building.columns").font(.headline)
                     Text("首次使用时打开专用 Chrome，登录水木学术搜索。校外访问可先登录 WebVPN。遇到验证码或使用条款，请在该窗口亲自处理。").fixedSize(horizontal:false,vertical:true)
@@ -203,7 +203,7 @@ struct Desk: View {
                     Stepper("\(m.parallel) 篇",value:$m.parallel,in:1...10).onChange(of:m.parallel){_,v in UserDefaults.standard.set(v,forKey:"parallelism")}
                 }.padding(18).block().disabled(m.running)
                 Text("仅在下载时向清华馆藏及相关平台请求文献。题名缺失时会将 DOI 发给 Crossref。PDF 核验在本机进行。请只下载机构授权范围内的文献。").smallNote().fixedSize(horizontal:false,vertical:true)
-                Text("TLD for Mac  0.1.2     ·     下载引擎  v5.1.0").smallNote()
+                Text("TLD for Mac  0.1.3     ·     下载引擎  v5.1.0").smallNote()
             }.padding(1)
         }
     }
@@ -221,6 +221,8 @@ struct Desk: View {
             }.padding(.horizontal,32).padding(.top,25).padding(.bottom,27)
               .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(.white)
         }.frame(minWidth:920,minHeight:625).background(.white).foregroundStyle(ink).tint(purple).environment(\.colorScheme,.light)
+         .disabled(m.importing)
+         .overlay{if m.importing{ProgressView("正在核验 PDF…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}}
          .alert("请检查任务",isPresented:Binding(get:{!m.error.isEmpty},set:{if !$0 {m.error=""}})){Button("好"){m.error=""}}message:{Text(m.error)}
          .sheet(item:$m.editing){paper in PaperEditor(m:m,paper:paper)}
          .onChange(of:m.folder){_,_ in query=""}

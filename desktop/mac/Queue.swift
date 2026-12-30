@@ -17,6 +17,14 @@ extension Desk {
                 Button{m.rows.removeAll{$0.id==row.id};if m.rows.isEmpty{m.page = .entry}}label:{Image(systemName:"xmark").frame(width:16)}.buttonStyle(.plain).foregroundStyle(grey).help("从本次清单移除")
             }else if row.status=="success" || row.status=="review_required" {
                 Button{m.reveal(row)}label:{Image(systemName:"magnifyingglass").frame(width:24)}.buttonStyle(.plain).foregroundStyle(purple).help("在访达中显示")
+            }else if m.complete && row.retryable && !row.doi.isEmpty {
+                HStack(spacing:10){
+                    if m.gates.contains(row.doi.lowercased()){
+                        Button("验证页"){m.send(["command":"focus","doi":row.doi])}.help("回到这篇文章的专用 Chrome 原页")
+                    }
+                    Button("浏览器打开"){m.openArticle(row)}.help("在默认浏览器中打开 DOI")
+                    if !row.title.isEmpty {Button("导入 PDF"){m.importPDF(row)}.help("核对本机 PDF 并另存结果")}
+                }.font(.system(size:12)).foregroundStyle(purple).buttonStyle(.plain)
             }else{Color.clear.frame(width:24,height:10)}
         }.padding(.vertical,13).padding(.horizontal,14)
     }
@@ -36,7 +44,9 @@ extension Desk {
               result ? "共 \(count) 篇    ·    已核验 \(m.verified)    ·    待核验 \(m.review)    ·    未完成 \(m.pending)" :
                 ["共 \(count) 篇",m.notice,skip>0 ? "\(skip) 篇缺少 DOI，点击铅笔补充" : "可编辑题名和 DOI"].filter{!$0.isEmpty}.joined(separator:"    ·    "))
             if m.running{ ProgressView(value:Double(m.verified+m.review+m.pending),total:Double(max(1,count))) }
-            if !m.attention.isEmpty{
+            if m.complete && m.rows.contains(where:{$0.retryable && ($0.failure_reason=="publisher_verification" || $0.failure_reason=="manual_pdf" || m.gates.contains($0.doi.lowercased()))}){
+                Text("在「验证页」完成验证并保留标签页，重试时会检查原页。如果验证反复出现，可用「浏览器打开」下载后选择「导入 PDF」。").font(.system(size:12)).fixedSize(horizontal:false,vertical:true).padding(10).block(wash)
+            }else if !m.attention.isEmpty{
                 HStack{
                     Text(m.attention).font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
                     Spacer()

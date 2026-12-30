@@ -11,7 +11,7 @@ export const sleep=ms=>delay(ms)
 export const DEFAULT_PROXY=null
 const failure=code=>Object.assign(Error(code),{code})
 export class Browser{
- constructor(notify){this.notify=notify;this.child=null;this.tasks=new Set();this.sessions=new Map();this.pending=new Map();this.id=0}
+ constructor(notify){this.notify=notify;this.child=null;this.tasks=new Set();this.gates=new Map();this.sessions=new Map();this.pending=new Map();this.id=0}
  get active(){return !!this.child}
  async open(page) {
   if(!this.active){
@@ -27,7 +27,7 @@ export class Browser{
     if(this.child!==proc)return
     this.child=null
     for(const task of this.pending.values())task.reject(failure('chrome_closed'))
-    this.pending.clear();this.sessions.clear();this.tasks.clear();this.watch=null
+    this.pending.clear();this.sessions.clear();this.tasks.clear();this.gates.clear();this.attention=null;this.watch=null
     this.notify({type:'browser',connected:false})
    }
    proc.on('exit',disconnect);proc.on('error',disconnect)
@@ -99,6 +99,15 @@ export class Browser{
   const v=await this.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},session,ms)
   if(v.exceptionDetails)throw Error('page_unavailable')
   return v.result?.value
+ }
+ async tabExists(tab){
+  if(!this.tasks.has(tab)||!this.active)return false
+  try{await this.send('Target.getTargetInfo',{targetId:tab},null,3000);return true}
+  catch(e){
+   if(e.message!=='browser_action_failed')throw e
+   this.tasks.delete(tab);this.sessions.delete(tab)
+   return false
+  }
  }
  async focus(tab){
   if(!this.tasks.has(tab))throw failure('not_owned')

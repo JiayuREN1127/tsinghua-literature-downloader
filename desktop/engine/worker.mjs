@@ -3,6 +3,8 @@ import path from 'node:path'
 import readline from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {readInput,enrich} from './import.mjs'
+import {keepVerificationPages} from './verification.mjs'
+import {verify} from './verify.mjs'
 import {Browser,home,library} from './bridge.mjs'
 import {browserQueue} from './vendor/scripts/browser-queue.mjs'
 import {history} from './vendor/scripts/route-history.mjs'
@@ -69,7 +71,7 @@ export async function run(cmd,b,signal,send=notify,makeIO=browserQueue){
   if(e.event==='attention'){b.attention=e.tab;send({type:'attention',id:e.id,db:e.db,reason:'login_or_verification'})}
   if(e.event==='saved')send({type:'progress',id:e.id,db:e.db,status:'success'})
  }
- const io=makeIO({out:folder,proxy:b,stats,report})
+ const io=keepVerificationPages(makeIO({out:folder,proxy:b,stats,report}),b)
  for(const [method,status] of [['resolve','resolving'],['prepare','opening'],['acquire','downloading']]){
   const fn=io[method]
   io[method]=async(j,...args)=>{
@@ -81,7 +83,8 @@ export async function run(cmd,b,signal,send=notify,makeIO=browserQueue){
  const results=await schedule(todo,io,{parallel:Math.max(1,Math.min(10,Number(cmd.parallel)||4))})
  for(const j of results){
   const reason=j.attempts.at(-1)?.reason
-  if(j.status==='unresolved'&&j.failure_reason==='awaiting_user'&&['institution_login','publisher_login','publisher_verification'].includes(reason))j.failure_reason=reason
+  if(j.status==='unresolved' && j.attempts.length)j.source_database=j.attempts.at(-1).db
+  if(j.status==='unresolved'&&j.failure_reason==='awaiting_user'&&['institution_login','publisher_login','publisher_verification','manual_pdf','inline_pdf'].includes(reason))j.failure_reason=reason
   if(j.status==='unresolved'&&halted())j.failure_reason=b.active?'cancelled':'chrome_closed'
   else if(j.status==='unresolved'&&j.failure_reason==='routes_exhausted')j.failure_reason=j.attempts.at(-1)?.reason||j.failure_reason
  }
@@ -91,8 +94,43 @@ export async function run(cmd,b,signal,send=notify,makeIO=browserQueue){
  try{fs.rmdirSync(path.join(folder,'.transfers'))}catch{}
  const item={folder,stamp:Date.now(),count:rows.length,success:rows.filter(x=>x.status==='success').length}
  if(makeIO===browserQueue)try{saveRecent(item)}catch{}
- send({type:'done',papers:rows,folder,history:recent()})
+ send({type:'done',papers:rows,folder,history:recent(),gates:activeDOIs(b)})
  return rows
+}
+function activeDOIs(b){
+ return Array.from(b.gates?.values()||[],g=>g.doi)
+}
+// Record a separate, local follow-up task. Do not rewrite a previous manifest.
+export async function importPDF({folder,id,file},b=browser){
+ const item=recent().find(x=>x.folder===folder)
+ if(!item)throw Error('请先打开原任务。')
+ const prior=JSON.parse(fs.readFileSync(path.join(folder,'results.json'),'utf8'))
+ const rows=prior.filter(j=>j.status==='unresolved'||j.status==='missing_doi')
+ const i=rows.findIndex(j=>j.id===id && j.doi && j.title)
+ if(i<0)throw Error('请先核对未完成项的题名和 DOI。')
+ const j=rows[i]
+ const st=fs.lstatSync(file)
+ if(!st.isFile()||st.size<5||st.size>300000000||path.extname(file).toLowerCase()!=='.pdf')throw Error('请选择小于 300 MB 的本地 PDF 文件。')
+ const out=fs.mkdtempSync(path.join(path.dirname(folder),folderName()+' '))
+ const dest=path.join(out,filename(j))
+ try{
+  fs.copyFileSync(file,dest,fs.constants.COPYFILE_EXCL)
+  const v=await verify(j,dest)
+  if(!v.identity)throw Error('文件未通过题名和 DOI 核对。原文件和原任务均已保留。')
+  rows[i]={...j,...v,status:'success',failure_reason:'',path:path.basename(dest),
+   action:'local_pdf',trigger:'manual',source_database:'local',
+   attempts:[...(j.attempts||[]),{db:'local',reason:'verified'}]}
+  finish(rows,out)
+ }catch(e){
+  fs.rmSync(out,{recursive:true,force:true})
+  throw e
+ }
+ for(const [db,g] of b.gates)if(g.doi===j.doi.toLowerCase()){
+  if(b.attention===g.tab)b.attention=null
+  b.gates.delete(db)
+ }
+ saveRecent({folder:out,stamp:Date.now(),count:rows.length,success:1})
+ return {type:'loaded',papers:rows,folder:out,history:recent(),gates:activeDOIs(b)}
 }
 async function handle(cmd){
  try{
@@ -105,18 +143,23 @@ async function handle(cmd){
    await browser.open(url);notify({type:'browser',connected:true});return
   }
   if(cmd.command==='focus'){
-   const tab=browser.attention
-   if(tab&&browser.tasks.has(tab))await browser.focus(tab).catch(()=>browser.open(library))
-   else await browser.open(library)
+   const tab=cmd.doi?[...browser.gates.values()].find(g=>g.doi===cmd.doi.toLowerCase())?.tab:browser.attention
+   if(!tab||!await browser.tabExists(tab))throw Error('原验证页已关闭，请重新选择未完成项。')
+   await browser.focus(tab)
    notify({type:'browser',connected:browser.active})
    return
   }
   if(abort)throw Error('任务仍在运行。')
+  if(cmd.command==='importPDF'){
+   abort=new AbortController()
+   try{notify(await importPDF(cmd))}finally{abort=null}
+   return
+  }
   if(cmd.command==='load'){
    const item=recent().find(x=>x.folder===cmd.folder)
    if(!item)throw Error('找不到本地任务目录。')
    const papers=JSON.parse(fs.readFileSync(path.join(item.folder,'results.json'),'utf8'))
-   notify({type:'loaded',folder:item.folder,papers});return
+   notify({type:'loaded',folder:item.folder,papers,gates:activeDOIs(browser)});return
   }
   if(cmd.command==='parse'){
    notify({type:'parsed',...readInput(cmd)});return
@@ -130,6 +173,7 @@ async function handle(cmd){
   notify({type:'error',command:cmd.command,message:/[\u3400-\u9fff]/.test(msg)&&msg.length<100&&!msg.includes('/')?msg:
    cmd.command==='parse'?'无法读取清单，请检查格式、标题行或编码。':
    cmd.command==='load'?'无法读取历史任务。':
+   cmd.command==='importPDF'?'无法核验文件，请检查文件是否可读取。':
    e.code==='chrome_missing'?'没有找到 Google Chrome，请安装到应用程序文件夹。':
    /chrome|browser|pipe/i.test(msg)?'未能连接专用 Chrome 窗口，请关闭此前的文献专用窗口后重试。':
    '任务无法完成。请检查专用浏览器和输出目录的写入权限。'})

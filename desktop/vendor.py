@@ -32,6 +32,15 @@ change("while (Date.now()<end) {","while (Date.now()<end) {\n      if(proxy.stop
 change("async function open(url,end) {","async function open(url,end) {\n    if(proxy.stopping)throw problem('cancelled');")
 change('if(e.human) protect(tab,\'alma\');',"""if(e.human){ protect(tab,'alma'); report({event:'attention',id:j.id,db:'alma',tab:protectedTabs.get('alma')}); }""")
 change("if(human && tab) protect(tab,r.db);","if(human && tab) {protect(tab,r.db); report({event:'attention',id:j.id,db:r.db,tab:protectedTabs.get(r.db)});}")
+# Recheck the retained article before taking back ownership. Never navigate
+# or close the verification page on a failed check.
+change("const url=directURL(j,r);", """if(r.resumeTab){
+        tab=r.resumeTab;
+        const page=await poll(tab,Math.min(end,Date.now()+15000),inspect);
+        owned.add(tab);
+        return page;
+      }
+      const url=directURL(j,r);""")
 # Alma lists Nature journals as SpringerLink. The destination must still pass
 # the Nature host, article and entitlement checks before the PDF action.
 change("routes(links,j.year).map(({name,db,index})=>({name,db,index}))",
@@ -52,7 +61,7 @@ change("if(c.cas) throw problem('login_or_verification',tab,{human:true});",
           humanSince=0;""")
 change("if(c.cas || Date.now()-humanSince>8000) throw problem('login_or_verification',tab,{human:true});",
        """gateReason=c.cas?'institution_login':e.login && !e.challenge && !c.cloudflare && !c.captcha?'publisher_login':'publisher_verification';
-        if(Date.now()-humanSince>8000) throw problem(gateReason,tab,{human:true});""")
+        if(r.resumeTab || Date.now()-humanSince>8000) throw problem(gateReason,tab,{human:true});""")
 change("if(human) throw problem('login_or_verification',protectedTabs.get(r.db),{human:true});",
        """if(human) throw problem(e.human?e.code:gateReason||'login_or_verification',protectedTabs.get(r.db),{human:true});""")
 change("const file=path.resolve(out,j.path);"+source.split('const file=path.resolve(out,j.path);')[1].split('  return {resolve,prepare,acquire,report,')[0],"""const result=await transfer({proxy,out,j,r,page,end,protect,owned,release});

@@ -40,7 +40,8 @@ struct Paper: Codable, Identifiable {
             "page_timeout":"页面加载超时", "transfer_timeout":"传输超时", "article_mismatch":"文章不匹配",
             "strategy_target_not_found":"没有找到下载入口", "wrong_provider":"馆藏跳转到非预期平台",
             "institution_login":"需要完成机构登录", "publisher_verification":"需要完成出版商验证",
-            "publisher_login":"需要在出版商网站确认机构权限"
+            "publisher_login":"需要在出版商网站确认机构权限",
+            "manual_pdf":"请在原页完成下载并导入 PDF", "verification_closed":"验证页已关闭"
         ][code] ?? code
     }
 }
@@ -68,6 +69,8 @@ class Store:ObservableObject {
     @Published var connecting=false
     @Published var notice=""
     @Published var attention=""
+    @Published var gates:Set<String>=[]
+    @Published var importing=false
     @Published var error=""
     @Published var filter=0
     @Published var editing:Paper?
@@ -89,7 +92,7 @@ class Store:ObservableObject {
         process.terminationHandler={ [weak self] p in
             DispatchQueue.main.async { [weak self] in
                 guard let s=self,s.engine === p else{return}
-                s.running=false;s.isReady=false;s.connected=false;s.busy=false;s.connecting=false
+                s.running=false;s.isReady=false;s.importing=false;s.connected=false;s.busy=false;s.connecting=false
                 s.error="下载引擎已退出，请重新打开应用。已保存的文件不会被覆盖。"
             }
         }
@@ -130,10 +133,12 @@ class Store:ObservableObject {
             guard let v=o[key],let d=try? JSONSerialization.data(withJSONObject:v) else{return nil}
             return try? JSONDecoder().decode(T.self,from:d)
         }
+        if let list=o["gates"] as? [String]{gates=Set(list)}
+        if type=="error" || type=="loaded"{importing=false}
         if let h=read("history",[Recent].self){history=h}
         switch type {
         case "ready": isReady=true
-        case "browser": connected=o["connected"] as? Bool ?? false;connecting=false
+        case "browser": connected=o["connected"] as? Bool ?? false;connecting=false;if !connected{gates=[];attention=""}
         case "parsed","loaded","begin","done":
             busy=false
             if let list=read("papers",[Paper].self){
@@ -154,7 +159,7 @@ class Store:ObservableObject {
                 rows[i].status=o["status"] as? String ?? "pending"
             }
         case "attention":
-            attention=(o["reason"] as? String)=="inline_pdf" ? "请在专用 Chrome 的 PDF 设置中选择「下载 PDF 文件」，然后重试。" : "请在专用 Chrome 窗口完成登录或验证，再重试未完成项。"
+            attention=(o["reason"] as? String)=="inline_pdf" ? "请在专用 Chrome 的 PDF 设置中选择「下载 PDF 文件」，然后重试。" : "请在专用 Chrome 完成验证并保留标签页。任务结束后可继续。"
         case "error":
             if o["command"] as? String == "run"{running=false;stopping=false}
             busy=false;connecting=false;error=o["message"] as? String ?? "操作失败。"
@@ -182,6 +187,20 @@ class Store:ObservableObject {
     func login(_ action:String="login"){
         connecting=true;send(["command":action])
         DispatchQueue.main.asyncAfter(deadline:.now()+15){[weak self] in self?.connecting=false}
+    }
+    func openArticle(_ row:Paper){
+        var c=URLComponents()
+        c.scheme="https";c.host="doi.org";c.path="/"+row.doi
+        guard row.doi.hasPrefix("10."),let url=c.url,NSWorkspace.shared.open(url) else{error="无法在默认浏览器中打开 DOI。";return}
+    }
+    func importPDF(_ row:Paper){
+        guard !busy && complete && isReady else{return}
+        let p=NSOpenPanel()
+        p.allowedContentTypes=[.pdf];p.prompt="核验并导入"
+        p.message="核对《"+row.title+"》。核验通过后，将本轮未完成项另存为新任务，原文件和原记录不变。"
+        guard p.runModal() == .OK,let url=p.url else{return}
+        importing=true;busy=true
+        send(["command":"importPDF","id":row.id,"folder":folder,"file":url.path])
     }
     func run(){
         guard !running,let papers=json(rows) else{return}
