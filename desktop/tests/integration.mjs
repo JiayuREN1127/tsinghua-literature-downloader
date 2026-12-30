@@ -97,6 +97,29 @@ class Mock {
  async send(){}
  async reset(){this.watch=null}
 }
+test('Nature via SpringerLink still requires a matching destination after SSO',async()=>{
+ const {browserQueue}=await load('vendor/scripts/browser-queue')
+ class Redirect extends Mock {
+  hop=0
+  host='www.nature.com'
+  async evaluate(t,js){
+   if(js.includes('readServices')||js.includes('location.assign'))return super.evaluate(t,js)
+   if(js.includes('return [c,'))return [{host:this.host},{},{matches:true,nature:true}]
+   if(this.hop++===0)return {host:'idp.tsinghua.edu.cn',cas:true}
+   return {host:this.host}
+  }
+ }
+ const proxy=new Redirect()
+ const io=browserQueue({out:dir,proxy,report:()=>{}})
+ const j={doi:'10.1038/example',title}
+ const [route]=await io.resolve(j,5000)
+ assert.equal(route.db,'nature')
+ const page=await io.prepare(j,route,5000)
+ assert.equal(page.host,'www.nature.com')
+ assert.equal((await io.resolve({...paper},5000))[0].db,'springer')
+ proxy.host='onlinelibrary.wiley.com'
+ await assert.rejects(io.prepare(j,route,5000),{code:'wrong_provider'})
+})
 test('Actual scheduler + browser adapter + transfer + PDFKit + result files, simulated library',async()=>{
  const e=[],b=new Mock()
  const rows=await run({papers:[paper,{doi:'10.1000/login',title},{doi:'10.1000/unsupported',title},{title:'Missing'}],output:dir},b,new AbortController().signal,v=>e.push(v))

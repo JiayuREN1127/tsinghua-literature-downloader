@@ -26,7 +26,7 @@ struct Paper: Codable, Identifiable {
         case "success":return "已核验"
         case "review_required":return "待核验"
         case "missing_doi":return "缺少 DOI"
-        default:return failure_reason=="awaiting_user" ? "需验证" : "未完成"
+        default:return ["awaiting_user","institution_login","publisher_verification","publisher_login"].contains(failure_reason ?? "") ? "需验证" : "未完成"
         }
     }
     var reason:String {
@@ -38,7 +38,9 @@ struct Paper: Codable, Identifiable {
             "insufficient_identity":"请人工核对 PDF", "doi_conflict":"DOI 冲突，已隔离", "invalid_pdf":"PDF 无效",
             "inline_pdf":"请将专用 Chrome 的 PDF 设置改为下载", "paper_timeout":"处理超时",
             "page_timeout":"页面加载超时", "transfer_timeout":"传输超时", "article_mismatch":"文章不匹配",
-            "strategy_target_not_found":"没有找到下载入口"
+            "strategy_target_not_found":"没有找到下载入口", "wrong_provider":"馆藏跳转到非预期平台",
+            "institution_login":"需要完成机构登录", "publisher_verification":"需要完成出版商验证",
+            "publisher_login":"需要在出版商网站确认机构权限"
         ][code] ?? code
     }
 }

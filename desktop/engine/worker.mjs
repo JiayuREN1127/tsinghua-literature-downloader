@@ -80,6 +80,8 @@ export async function run(cmd,b,signal,send=notify,makeIO=browserQueue){
  }
  const results=await schedule(todo,io,{parallel:Math.max(1,Math.min(10,Number(cmd.parallel)||4))})
  for(const j of results){
+  const reason=j.attempts.at(-1)?.reason
+  if(j.status==='unresolved'&&j.failure_reason==='awaiting_user'&&['institution_login','publisher_login','publisher_verification'].includes(reason))j.failure_reason=reason
   if(j.status==='unresolved'&&halted())j.failure_reason=b.active?'cancelled':'chrome_closed'
   else if(j.status==='unresolved'&&j.failure_reason==='routes_exhausted')j.failure_reason=j.attempts.at(-1)?.reason||j.failure_reason
  }
