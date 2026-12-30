@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIdentifier</key><string>io.github.jiayuren1127.tld</string>
+<key>CFBundleExecutable</key><string>TLD</string>
+<key>CFBundleName</key><string>清华文献下载器</string>
+<key>CFBundleDisplayName</key><string>清华文献下载器</string>
+<key>CFBundleIconFile</key><string>TLD.icns</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSDownloadsFolderUsageDescription</key><string>将论文 PDF 和本地核验报告保存到你选定的下载文件夹。</string>
+<key>NSHumanReadableCopyright</key><string>Jiayu Ren · TLD for Mac · 课题组测试版</string>
+</dict>
+</plist>

@@ -1,0 +1,40 @@
+"""Assemble the desktop engine against the sibling, immutable v5.1 source tree."""
+from pathlib import Path
+import shutil, sys
+root=Path(__file__).resolve().parent
+src=root.parent/'SKILL-v5.1'
+target=Path(sys.argv[1])
+target.mkdir(parents=True,exist_ok=True)
+for f in (root/'engine').glob('*.mjs'):
+    shutil.copy(f,target/f.name)
+v=target/'vendor'
+for sub in ['actions','probes','scripts']:
+    (v/sub).mkdir(parents=True,exist_ok=True)
+    if sub!='scripts':
+        for p in (src/sub).glob('*.mjs'):
+            shutil.copy(p,v/sub/p.name)
+shutil.copy(src/'LICENSE',v/'LICENSE')
+for p in ('route-papers.mjs','route-history.mjs','scheduler.mjs'):
+    shutil.copy(src/'scripts'/p,v/'scripts'/p)
+# Keep resolver, publisher rules, polling and handoffs. Supply private transport
+# and native verification in place of the standalone CLI's HTTP / Python paths.
+source=(src/'scripts/browser-queue.mjs').read_text()
+def change(old,new):
+    global source
+    assert source.count(old)==1,old
+    source=source.replace(old,new)
+source=source[source.index('import {DEFAULT_PROXY'):]
+source=source[:source.index('const exec =')] + source[source.index('const problem ='):]
+source="import {transfer} from '../../transfer.mjs';\n"+source
+change("'./cdp-client.mjs'","'../../bridge.mjs'")
+change("downloadDir,stats,python='python3'","stats")
+change("while (Date.now()<end) {","while (Date.now()<end) {\n      if(proxy.stopping)throw problem('cancelled');")
+change("async function open(url,end) {","async function open(url,end) {\n    if(proxy.stopping)throw problem('cancelled');")
+change('if(e.human) protect(tab,\'alma\');',"""if(e.human){ protect(tab,'alma'); report({event:'attention',id:j.id,db:'alma',tab:protectedTabs.get('alma')}); }""")
+change("if(human && tab) protect(tab,r.db);","if(human && tab) {protect(tab,r.db); report({event:'attention',id:j.id,db:r.db,tab:protectedTabs.get(r.db)});}")
+change("const file=path.resolve(out,j.path);"+source.split('const file=path.resolve(out,j.path);')[1].split('  return {resolve,prepare,acquire,report,')[0],"""const result=await transfer({proxy,out,j,r,page,end,protect,owned,release});
+    sessions.set(r.db,page.host);
+    return result;
+  }
+""")
+(v/'scripts/browser-queue.mjs').write_text(source)
