@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.2'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.3'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -702,4 +702,32 @@ test('A delayed PDF tab notification is bound to this transfer and never reused'
  await capture()
  assert.deepEqual(closed,[12])
  assert.equal(tabs.onCreated.listeners.size,0)
+})
+
+test('Magazine bylines and years anywhere on the first page can confirm a complete title',()=>{
+ const row={doi,title,author:'Jo Chen',year:2026}
+ const filler='Other article text. '.repeat(4200)
+ for(const first of ['2026\n'+filler+'\n'+title+'\nBy Jo Chen',title+'\nJo Chen\n'+filler+'\n2026']){
+  assert.equal(identify(row,first,first).identity,'title_author_year')
+ }
+})
+test('Full-page fallback excludes later pages, references, partial names and conflicting DOIs',()=>{
+ const row={doi,title,author:'Jo Chen',year:2026}
+ const body=title+'\n'+'Article text. '.repeat(300)
+ for(const tail of ['\nReferences\nJo Chen 2026','\nBIBLIOGRAPHY\nJo Chen 2026',
+   '\nBy Jo Cheng 2026','\nBy Jo Chen 2025','\n2026','\nBy Jo Chen']){
+  const first=body+tail
+  assert.equal(identify(row,first,first+'\nJo Chen 2026').failure_reason,'insufficient_identity')
+ }
+ const first='DOI: 10.1000/wrong\n'+body+'\nBy Jo Chen 2026'
+ assert.equal(identify(row,first,first).failure_reason,'doi_conflict')
+ assert.equal(identify(row,body,body,{doi:'10.1000/wrong'}).failure_reason,'doi_conflict')
+ assert.ok(!identify({...row,title:'Another research paper'},body,body).identity)
+})
+
+test('A late citation in an adjacent column does not act as a header DOI',()=>{
+ const row={doi,title,author:'Jo Chen',year:2026}
+ const first='Adjacent article. '.repeat(180)+'\nhttps://doi.org/10.1000/cited (2023).\n'+title+'\nBy Jo Chen 2026'
+ assert.equal(identify(row,first,first).identity,'title_author_year')
+ assert.equal(identify({...row,author:'Jo Li'},first,first).failure_reason,'insufficient_identity')
 })

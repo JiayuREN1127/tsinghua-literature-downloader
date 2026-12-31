@@ -15,7 +15,8 @@ export async function checkPDF(row,bytes,excerpt){
   for(let page=1;page<=Math.min(3,doc.numPages);page++){
    const p=await doc.getPage(page)
    const t=await p.getTextContent()
-   pages.push(t.items.map(v=>(v.str||'')+(v.hasEOL?'\n':' ')).join('').slice(0,80000))
+   const text=t.items.map(v=>(v.str||'')+(v.hasEOL?'\n':' ')).join('')
+   pages.push(page===1?text:text.slice(0,80000))
    p.cleanup()
   }
   let info,metadata

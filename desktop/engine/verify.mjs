@@ -28,7 +28,10 @@ export function identify(row,first,text,extra={}){
  const words=row.title.match(/[\p{L}\p{N}]{4,}/gu)||[]
  const overlap=words.filter(s=>whole.includes(norm(s))).length/Math.max(words.length,1)
  const full=!!title&&norm(first).includes(title)
- const header=first.slice(0,2400).split(/\n\s*(references|bibliography)\s*\n/i)[0]
+ // A magazine byline can follow other articles in the page's text order.
+ // Later standalone DOI links may be citations from adjacent articles.
+ const firstBody=first.split(/\n\s*(?:references|bibliography)\s*\n/i,1)[0]
+ const header=firstBody.slice(0,2400)
  const declarations=[...header.matchAll(/^\s*(?:doi\s*:?\s*(?:https?:\/\/(?:dx\.)?doi\.org\/)?|https?:\/\/(?:dx\.)?doi\.org\/)(10\.\d{4,9}\/[^\s<>]+)/gim)].map(m=>m[1].toLowerCase().replace(/[.,;]+$/,''))
  const embedded=String(extra.doi||'').trim().match(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/[^\s<>]+)$/i)?.[1]?.toLowerCase()
  if(embedded&&embedded!==doi||declarations.length&&!declarations.includes(doi))return {failure_reason:'doi_conflict'}
@@ -37,8 +40,8 @@ export function identify(row,first,text,extra={}){
  if((hit||embedded===doi)&&(full||title.length>=12&&norm(extra.title||'')===title))return {identity:'pdf_metadata_title_doi'}
  const last=(row.author||'').split(',')[0].trim().split(/\s+/).at(-1)
  if(full&&title.length>=12&&norm(last).length>=2&&row.year&&
-   new RegExp('(?<![\\p{L}])'+esc(last)+'(?![\\p{L}])','iu').test(header)&&
-   new RegExp('\\b'+Number(row.year)+'\\b').test(header))return {identity:'title_author_year'}
+   new RegExp('(?<![\\p{L}])'+esc(last)+'(?![\\p{L}])','iu').test(firstBody)&&
+   new RegExp('\\b'+Number(row.year)+'\\b').test(firstBody))return {identity:'title_author_year'}
  if(extra.pages===1&&extra.excerpt&&/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/.test(doi)&&
     whole.includes('researchhighlights')&&whole.includes('nature')&&row.year&&whole.includes(String(row.year))&&
     sharedPassages(extra.excerpt,whole))return {identity:'nature_highlight_text'}
