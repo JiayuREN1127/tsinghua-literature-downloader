@@ -23,7 +23,7 @@ export async function checkPDF(row,bytes,excerpt){
   try{({info,metadata}=await doc.getMetadata())}catch{ /* Optional PDF metadata. */ }
   const proof=identify(row,pages[0],pages.join('\n'),{
    title:info?.Title,doi:info?.DOI||metadata?.get('prism:doi')||metadata?.get('dc:identifier'),
-   pages:doc.numPages,excerpt
+   pages:doc.numPages,second:pages[1],excerpt
   })
   return {...proof,pages:doc.numPages,sha256:await digest(bytes)}
  }finally{

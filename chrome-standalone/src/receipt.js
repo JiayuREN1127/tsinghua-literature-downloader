@@ -32,9 +32,10 @@ export async function receipt(row,source,automatic,signal,progress=()=>{}){
  }
  if(!proof.identity){
   const note=path?'已保存。':local?'':'已请求另存待核验副本。'
-  return review(note+(proof.reason||'请核对题名与 DOI'))
+  const hint=!excerpt&&/^10\.1038\/d41586-/i.test(row.doi)?'。印刷版题名不同时可用「对照官网」':''
+  return review(note+(proof.reason||'请核对题名与 DOI')+hint)
  }
  const action=path?'自动保存并核验':local?'本地文件匹配':'内容已核验，保存未确认'
- const detail=proof.identity==='nature_highlight_text'?' · 官网正文匹配':''
+ const detail=({nature_highlight_text:' · 官网正文匹配',nature_print_text:' · 官网正文和印刷卷页匹配',nature_interview:' · 跨页访谈署名匹配'})[proof.identity]||''
  return {state:'verified',note:proof.pages+' 页 · '+action+detail+warning,proof,saved_file:path}
 }

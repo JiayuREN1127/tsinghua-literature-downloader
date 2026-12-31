@@ -26,7 +26,13 @@ export function articleTarget({db,host,doi,title,expected}){
  const same=(a,path)=>valid(a.href,(u,p)=>u.origin===origin&&path===p)
  let link='',anchor
  if(db==='nature'&&/(^|\.)nature\.com$/.test(host)&&id.startsWith('10.1038/')){
-  anchor=links.find(a=>same(a,'/articles/'+id.slice(8)+'.pdf')&&a.getClientRects().length)
+  const path='/articles/'+id.slice(8)
+  anchor=links.find(a=>same(a,path+'.pdf')&&a.getClientRects().length)
+  // Some Nature article templates declare a PDF without rendering a button.
+  if(!anchor&&actual===id&&location.pathname.toLowerCase()===path){
+   const declared=meta('citation_pdf_url')||document.querySelector('link[rel="alternate"][type="application/pdf"]')?.href
+   if(declared&&same({href:declared},path+'.pdf'))link=new URL(declared,origin).href
+  }
  }else if(db==='springer'&&['link.springer.com','rd.springer.com'].includes(host)){
   anchor=links.find(a=>same(a,'/content/pdf/'+id+'.pdf'))
  }else if(db==='tandfonline'&&/(^|\.)tandfonline\.com$/.test(host)){
@@ -77,11 +83,23 @@ export function matchesLink(item,job,start){
  try{
   const parse=s=>{
    const u=new URL(s)
-   if(u.protocol!=='https:'||u.username||u.password||u.port||!hosts[job.db].some(h=>u.hostname===h||u.hostname.endsWith('.'+h)))throw Error()
+   if(u.protocol!=='https:'||u.username||u.password||u.port)throw Error()
    u.hash=''
-   return u.href
+   return u
   }
-  if(item.finalUrl)parse(item.finalUrl)
-  return parse(item.url)===parse(job.link)
+  const expected=parse(job.link),source=parse(item.url),final=item.finalUrl?parse(item.finalUrl):source
+  const trusted=u=>hosts[job.db].some(h=>u.hostname===h||u.hostname.endsWith('.'+h))
+  if(!trusted(expected))return false
+  // Oxford's signed watermark redirect may itself be the reported source.
+  // Bind both ends to this paper, never to an arbitrary Silverchair download.
+  const watermark=u=>/^watermark\d{2}\.silverchair\.com$/.test(u.hostname)
+  if(job.db==='oxford'&&(watermark(source)||watermark(final))){
+   const code=job.doi?.match(/^10\.1093\/[\w.-]+\/([\w.-]+)$/i)?.[1]?.toLowerCase()
+   if(!code||expected.hostname!=='academic.oup.com'||!expected.pathname.includes('/article-pdf/')||
+      !expected.pathname.toLowerCase().endsWith('/'+code+'.pdf'))return false
+   const stamp=u=>watermark(u)&&u.pathname.toLowerCase()==='/'+code+'.pdf'
+   return (source.href===expected.href||stamp(source))&&stamp(final)
+  }
+  return trusted(final)&&source.href===expected.href
  }catch{return false}
 }

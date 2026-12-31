@@ -97,7 +97,7 @@ export class Library {
  async exec(row,op,extra={}){
   const p=await this.owned(row.doi)
   if(!p)throw Error('原页已关闭或移出下载窗口')
-  const m={op,doi:row.doi,title:row.title||row.doi,pii:row.pii,db:p.db,...extra}
+  const m={op,standalone:true,doi:row.doi,title:row.title||row.doi,pii:row.pii,db:p.db,...extra}
   const func=op==='target'?articleTarget:op==='startPDF'?startPublisher:op==='title'?titleOfArticle:op==='link'?followArticleLink:inPage
   const args=op==='link'?[extra.link]:op==='title'?[]:[m]
   const v=await this.io.scripting.executeScript({target:{tabId:p.tab},world:'ISOLATED',func,args}).catch(()=>[])
@@ -177,7 +177,7 @@ export class Library {
   attempt.fault=res.fault
   return this.report(row,'manual',res.message)
  }
- async run(row,signal,attempt={},localHighlight=false){
+ async run(row,signal,attempt={},compareLocal=false){
   const {paused=new Map()}=attempt
   const report=(state,note,fault)=>{
    attempt.fault=fault
@@ -216,7 +216,7 @@ export class Library {
     }else{
      const [links]=service
      const choices=holdings(links,row)
-     const choice=localHighlight?choices.find(l=>l.db==='nature'||l.db==='springer'):choices[0]
+     const choice=compareLocal?choices.find(l=>l.db==='nature'||l.db==='springer'):choices[0]
      if(choice&&paused.has(choice.db)){
       row.provider=choice.db
       await this.release(row.doi)
@@ -273,7 +273,7 @@ export class Library {
    if(!row.title)return report('waiting','请补充题名后再核验')
    if(!row.author&&e.author)row.author=e.author
    if(!row.year&&e.year)row.year=Number(e.year)
-   if(localHighlight&&p.db!=='nature')return report('manual','官网比对只支持 Nature 短讯')
+   if(compareLocal&&p.db!=='nature')return report('manual','官网比对只支持 Nature 文章')
    const native=p.db==='wiley'||p.db==='sciencedirect'
    if(native){
     const available=p.db==='wiley'?info.fullAccess||(e.full&&e.tf):info.viewPdfLinks?.length
@@ -287,15 +287,16 @@ export class Library {
     if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」','manual_save')
     return report('manual','请从原页打开 PDF，保存后选「核验文件」','manual_save')
    }
+   if(compareLocal&&e.natureExcerpt)return {excerpt:e.natureExcerpt}
    if(p.db==='nature'&&(!e.nature||!e.loaded||(/^10\.1038\/d41586-/i.test(row.doi)&&!e.natureExcerpt))){
     natureAt ||= Date.now()
     if(Date.now()-natureAt<9500){await delay(650);continue}
-    if(!e.nature)return report(e.login?'verify':'manual',e.login?gate:'文章页没有显示与 DOI 对应的可用 PDF 链接')
+    if(!e.nature&&!compareLocal){
+     if(e.login&&!e.full)return report('verify',gate)
+     return report('waiting',e.loaded&&!e.naturePrint?'已匹配 Nature 网页，未发现印刷页码或 PDF 入口，未下载':'Nature 页面未显示匹配的 PDF 入口，未下载')
+    }
    }
-   if(localHighlight){
-    if(p.db!=='nature'||!e.natureExcerpt)return report('manual','官网未提供与题录匹配的短讯正文，文件保留待核验')
-    return {excerpt:e.natureExcerpt}
-   }
+   if(compareLocal)return report('manual','官网未提供与题录匹配的文章正文，文件保留待核验')
    if(p.db==='pnas'&&e.login&&!e.pnas){
     await this.focus(row.doi)
     return report('verify','PNAS 未显示全文权限，请在原页通过 institution 登录后继续')

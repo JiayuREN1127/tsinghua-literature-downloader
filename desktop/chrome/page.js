@@ -72,7 +72,7 @@ export async function inPage(m){
   full:access||/open access/i.test(head)}
  if(db==='wiley'&&!/full access/i.test(text)&&/get access to the full version|access through tsinghua university|institutional login|log in via your institution/i.test(head))e.login=true
  if(m.op==='live')return [host,e]
- function natureExcerpt(doi,title){
+ function natureExcerpt(doi,title,standalone){
   if(location.hostname!=='www.nature.com'||!/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(doi))return ''
   const path='/articles/'+doi.split('/')[1]
   if(location.pathname!==path)return ''
@@ -81,8 +81,21 @@ export async function inPage(m){
   const declared=(meta('citation_doi')||meta('dc.identifier')||meta('prism.doi')).match(/10\.\d{4,9}\/\S+/i)?.[0]
   if(declared?declared.toLowerCase()!==doi.toLowerCase():canon!==location.origin+path)return ''
   const clean=s=>(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
-  if(clean(title).length<12||![meta('citation_title'),meta('dc.title'),document.querySelector('h1')?.innerText,document.title.replace(/\s*\|\s*Nature\s*$/i,'')].some(s=>clean(s)===clean(title)))return ''
-  if(!Array.from(document.links).some(a=>a.href.split(/[?#]/)[0]===location.origin+path+'.pdf'&&a.getClientRects().length))return ''
+  const named=clean(title).length>=12&&[meta('citation_title'),meta('dc.title'),document.querySelector('h1')?.innerText,document.title.replace(/\s*\|\s*Nature\s*$/i,'')].some(s=>clean(s)===clean(title))
+  const linked=Array.from(document.links).some(a=>a.href.split(/[?#]/)[0]===location.origin+path+'.pdf'&&a.getClientRects().length)
+  if(standalone){
+   // Public teasers can confirm an existing print copy without a download link.
+   // Exclude recommendations, references, neighbouring headlines and byline bios.
+   const volume=meta('prism.volume')||meta('citation_volume')
+   const page=meta('prism.startingPage')||meta('citation_firstpage')
+   const print=!!declared&&!!volume&&!!page
+   if(!print&&!(named&&linked))return ''
+   const body=Array.from(document.querySelectorAll('.c-article-body p, [data-test="article-body"] p, .c-article-section__content p, article .article-item__body p, article p.article__teaser'))
+    .filter(p=>p.getClientRects().length&&!p.closest('aside, nav, footer, [id^="ref-"], .c-article-references, .c-article-related-articles'))
+    .map(p=>p.innerText).join('\n').slice(0,5000)
+   return body?{body,doi:print?doi:'',volume,page,named,linked}:''
+  }
+  if(!named||!linked)return ''
   const paragraphs=document.querySelectorAll('.c-article-body p, [data-test="article-body"] p, .c-article-section__content p, article .article-item__body p, article p, main p')
   return Array.from(paragraphs).filter(p=>p.getClientRects().length).map(p=>p.innerText).join('\n').slice(0,5000)
  }
@@ -119,10 +132,19 @@ export async function inPage(m){
    e.pnas=!paywall&&(!!link||!!meta('citation_pdf_url')||e.full||!!actual)
   }
  }else if(db==='nature'){
-  url=links.find(a=>a.href.split(/[?#]/)[0]===origin+'/articles/'+m.doi.split('/')[1]+'.pdf'&&a.getClientRects().length)?.href
+  const path='/articles/'+doi.split('/')[1]
+  url=links.find(a=>a.href.split(/[?#]/)[0].toLowerCase()===origin+path+'.pdf'&&a.getClientRects().length)?.href
+  if(!url&&m.standalone&&actual===doi&&location.pathname.toLowerCase()===path){
+   const raw=meta('citation_pdf_url')||document.querySelector('link[rel="alternate"][type="application/pdf"]')?.href
+   if(raw)try{
+    const u=new URL(raw,origin)
+    if(u.origin===origin&&!u.username&&!u.password&&u.pathname.toLowerCase()===path+'.pdf')url=u.href
+   }catch{ /* Ignore malformed publisher metadata. */ }
+  }
+  e.naturePrint=!!(meta('prism.startingPage')||meta('citation_firstpage'))
   e.nature=!!url
   e.loaded=document.readyState==='complete'
-  if(url&&matches&&!challenge&&!e.denied&&m.op==='inspect')e.natureExcerpt=natureExcerpt(doi,m.title)
+  if((url||m.standalone)&&matches&&!challenge&&!e.denied&&m.op==='inspect')e.natureExcerpt=natureExcerpt(doi,m.title,m.standalone)
  }else if(db==='springer'){
   url=links.find(a=>a.href.toLowerCase().includes('/content/pdf/'+doi+'.pdf'))?.href
   e.springer=!!url

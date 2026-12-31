@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.3'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.4'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -730,4 +730,115 @@ test('A late citation in an adjacent column does not act as a header DOI',()=>{
  const first='Adjacent article. '.repeat(180)+'\nhttps://doi.org/10.1000/cited (2023).\n'+title+'\nBy Jo Chen 2026'
  assert.equal(identify(row,first,first).identity,'title_author_year')
  assert.equal(identify({...row,author:'Jo Li'},first,first).failure_reason,'insufficient_identity')
+})
+
+const news={doi:'10.1038/d41586-026-12345-x',title,author:'Jo Lee‐Chen',year:2026}
+const article='The teams compared several independent estimates from different groups. Each participant had a second chance to update the forecast after seeing the results.'
+const issue='Nature | Vol 601 | 4 May 2026'
+const printText='A different headline\nBy Jo Lee-Chen\n'+article+'\nCorrected 8 May 2026 | '+issue+' | 35'
+const printEvidence={doi:news.doi,volume:'601',page:'35',body:article}
+test('Nature print headlines require matching issue, page, author, year and independent passages',()=>{
+ const proof=(row=news,first=printText,excerpt=printEvidence)=>identify(row,first,first,{excerpt,pages:2})
+ assert.equal(proof().identity,'nature_print_text')
+ assert.equal(proof(news,printText.replace('A different headline',title)).identity,'title_author_year')
+ assert.equal(proof(news,printText.replace('Corrected 8 May 2026 | '+issue+' | 35','35 | '+issue)).identity,'nature_print_text')
+ for(const change of [{page:'36'},{volume:'602'},{doi:'10.1038/d41586-026-12345-y'},{body:article.slice(0,63)},{body:'Unrelated text. '.repeat(30)}]){
+  assert.ok(!proof(news,printText,{...printEvidence,...change}).identity)
+ }
+ for(const change of [{year:2025},{author:'Jo Lee-Cheng'},{author:''},{doi:'10.1000/elsewhere'}]){
+  assert.ok(!proof({...news,...change}).identity)
+ }
+ assert.equal(proof(news,'DOI: 10.1000/other\n'+printText).failure_reason,'doi_conflict')
+ assert.ok(!identify(news,printText,printText).identity)
+})
+test('Only explicit interview credits on the next printed page count',()=>{
+ const first=title+'\n35 | '+issue
+ const second='Interview by Jo Lee-Chen\nThis interview has been edited for length.\nBy Alex Smith\n'+issue+' | 36'
+ const proof=(page,row=news)=>identify(row,first,first+'\n'+page,{second:page,pages:2})
+ assert.equal(proof(second).identity,'nature_interview')
+ assert.ok(!proof(second,{...news,author:'Alex Smith'}).identity)
+ for(const page of [second.replace('Interview by','By'),second.replace('Jo','Lisa'),second.replace('36','37'),
+   second.replace('601','602'),second.replace('2026','2025'),'References\n'+second,'Interview by Another Author\n'+second]){
+  assert.ok(!proof(page).identity)
+ }
+ const alt=printText.replace('By Jo Lee-Chen','')
+ const next=second.replace('Chen\n','Chen . ')
+ assert.equal(identify(news,alt,alt+'\n'+next,{second:next,excerpt:printEvidence}).identity,'nature_print_text')
+})
+test('Nature can compare a public teaser locally and only use a declared PDF for the exact article',async t=>{
+ const original={location:globalThis.location,document:globalThis.document}
+ t.after(()=>Object.assign(globalThis,original))
+ const host='www.nature.com',path='/articles/'+news.doi.split('/')[1]
+ globalThis.location=new URL('https://'+host+path)
+ const md={'dc.identifier':'doi:'+news.doi,'prism.volume':'601','prism.startingPage':'35'}
+ const p=innerText=>({innerText,getClientRects:()=>[{}],closest:()=>null})
+ globalThis.document={title:'Revised web title',readyState:'complete',links:[],body:{innerText:article},
+  querySelector:q=>md[q.split('"')[1]]?{content:md[q.split('"')[1]]}:null,
+  querySelectorAll:()=>[p(article),{...p('Related article'),closest:()=>({})},{...p('Hidden text'),getClientRects:()=>[]}]}
+ const job={...news,db:'nature',host,standalone:true}
+ const inspect=async()=> (await inPage({...job,op:'inspect'}))[2]
+ const online=await inspect()
+ assert.equal(online.nature,false)
+ assert.equal(articleTarget(job),null)
+ assert.equal(online.natureExcerpt.body,article)
+ assert.equal(identify(news,printText,printText,{excerpt:online.natureExcerpt}).identity,'nature_print_text')
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:7})}}
+ const lib=new Library(7,()=>assert.fail('unexpected download'),io)
+ lib.pages.set(news.doi,{tab:1,db:'nature'})
+ lib.exec=async(_,op)=>{assert.equal(op,'inspect');return [{host},{},online]}
+ assert.deepEqual(await lib.run({...news},AbortSignal.timeout(1000),{},true),{excerpt:online.natureExcerpt})
+ const self=location.href+'.pdf'
+ for(const bad of [self+'x',self.replace(host,'other.example'),self.replace('https:','http:'),'/articles/other.pdf']){
+  md.citation_pdf_url=bad
+  assert.equal((await inspect()).nature,false)
+  assert.equal(articleTarget(job),null)
+ }
+ md.citation_pdf_url=path+'.pdf'
+ assert.equal((await inspect()).nature,true)
+ assert.equal(articleTarget(job),self)
+ md['dc.identifier']='doi:10.1000/other'
+ assert.equal((await inspect()).natureExcerpt,undefined)
+ assert.equal(articleTarget(job),null)
+})
+test('Oxford watermark handoffs bind the expected article code and reject other transfers',async()=>{
+ const job={db:'oxford',doi:'10.1093/example/abc123',link:'https://academic.oup.com/example/article-pdf/42/abc123.pdf'}
+ const finalUrl='https://watermark02.silverchair.com/abc123.pdf?token=example'
+ const start=Date.now(),ok={...item(),url:job.link,finalUrl}
+ assert.ok(matchesLink(ok,job,start))
+ assert.ok(matchesLink({...ok,url:finalUrl},job,start))
+ assert.ok(!matchesLink(ok,{...job,doi:'10.1093/example/abc124'},start))
+ for(const change of [{url:job.link+'?other'},{url:'https://other.example/abc123.pdf'},
+   {finalUrl:finalUrl.replace('02.','02.fake.')},{finalUrl:finalUrl.replace('abc123','abc124')},
+   {finalUrl:finalUrl.replace('https:','http:')},{incognito:true},{mime:'text/html'}]){
+  assert.ok(!matchesLink({...ok,...change},job,start))
+ }
+ const api={onDeterminingFilename:event(),onChanged:event()}
+ const result=await watchDownload(job,()=>{
+  api.onDeterminingFilename.emit({...ok,id:10,finalUrl:finalUrl.replace('abc123','abc124')},x=>assert.equal(x,undefined))
+  api.onDeterminingFilename.emit(ok,x=>assert.ok(x.filename.startsWith('TLD/')))
+  api.onChanged.emit({id:ok.id,state:{current:'complete'}})
+  return true
+ },{api,subfolder:true,timeout:200})
+ assert.equal(result.status,'complete')
+})
+test('A matched Nature web page with no PDF never enters the saved-file queue',async t=>{
+ const now=Date.now,delay=globalThis.setTimeout
+ let time=1000
+ t.after(()=>{Date.now=now;globalThis.setTimeout=delay})
+ Date.now=()=>time
+ globalThis.setTimeout=(fn,ms)=>{time+=ms;fn()}
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:5})}}
+ const seen=[]
+ const lib=new Library(5,(_,state,note)=>seen.push({state,note}),io,{allowed:true})
+ lib.pages.set(news.doi,{tab:1,db:'nature'})
+ const info={matches:true,loaded:true,nature:false,naturePrint:false}
+ lib.exec=async(_,op)=>{assert.equal(op,'inspect');return [{host:'www.nature.com'},{},info]}
+ const row={...news},signal=new AbortController().signal
+ await lib.run(row,signal)
+ assert.equal(seen.at(-1).state,'waiting')
+ assert.match(seen.at(-1).note,/未下载/)
+ assert.equal(row.saved_file,undefined)
+ info.login=true
+ await lib.run(row,signal)
+ assert.equal(seen.at(-1).state,'verify')
 })
