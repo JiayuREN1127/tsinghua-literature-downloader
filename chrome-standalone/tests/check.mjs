@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.2.0'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.0'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -92,7 +92,7 @@ test('Local PDF.js checks identity, rejects wrong DOI and HTML',async t=>{
 
 const {matchesDownload,destination,startPublisher}=await load('saving.js')
 const {watchDownload}=await load('transfer.js')
-const {loadNewPDF}=await load('automatic.js')
+const {loadNewPDF,writePDF}=await load('locations.js')
 const {identify}=await load('records.js')
 const wiley={db:'wiley',doi,title}
 const sd={db:'sciencedirect',pii:'S012345',doi,title}
@@ -137,7 +137,7 @@ test('New download events track one ID, stop on cancellation, timeout and interr
    return true
   },{signal:ctl.signal,api,timeout:65})
   assert.equal(result.status,mode)
-  if(mode==='complete')assert.deepEqual(suggestion,{filename:'TLD/'+result.name,conflictAction:'uniquify'})
+  if(mode==='complete')assert.deepEqual(suggestion,{filename:result.name,conflictAction:'uniquify'})
   for(const ev of Object.values(api))assert.equal(ev.listeners.size,0)
  }
 })
@@ -151,7 +151,7 @@ test('Folder operations read one generated name and never create or enumerate fi
   }}
  assert.equal((await loadNewPDF(folder,name)).length,9)
  await assert.rejects(loadNewPDF(folder,'../'+name))
- await assert.rejects(loadNewPDF({...folder,name:'Downloads'},name))
+ await assert.rejects(loadNewPDF(folder,'unrelated.pdf'))
  await assert.rejects(loadNewPDF({...folder,queryPermission:async()=>'denied'},name))
  assert.equal(reads,1)
 })
@@ -242,7 +242,7 @@ test('Blob saves track only the returned ID, including fast completion and abort
   const api={onChanged:event(),async download(options){
    assert.equal(options.conflictAction,'uniquify')
    assert.equal(options.saveAs,false)
-   assert.match(options.filename,/^TLD\/TLD-10\.1000_demo-[a-f0-9-]+\.pdf$/)
+   assert.match(options.filename,/^TLD-10\.1000_demo-[a-f0-9-]+\.pdf$/)
    blob=options.url
    assert.match(blob,/^blob:/)
    api.onChanged.emit({id:44,state:{current:'complete'}})
@@ -348,7 +348,7 @@ for(const [db,host,article,target,identifier=doi] of platforms){
    assert.equal(name,filename);assert.equal(options.create,false);reads++
    return {getFile:async()=>file}
   }}
-  const handler=Object.assign(Object.create(Automatic.prototype),{ready:true,allowed:true,folder})
+  const handler=Object.assign(Object.create(Automatic.prototype),{ready:true,allowed:true,folder,config:{mode:'tld'}})
   const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4})},
    scripting:{executeScript:async({func,args})=>[{result:await func(...args)}]}}
   const library=new Library(4,(_,state,note)=>{if(state!=='busy')assert.fail(note)},io,handler)
@@ -380,3 +380,143 @@ test('Publisher tab changes and login gates block native links',()=>{
  document.title=title;location.pathname='/stable/124'
  assert.equal(articleTarget({...job,expected}),null)
 })
+
+function memoryFolder(name){
+ const entries=new Map()
+ return {name,entries,queryPermission:async()=>'granted',isSameEntry:async function(h){return h===this},
+  async getFileHandle(n,{create}){
+   if(!entries.has(n)&&!create)throw new DOMException('missing','NotFoundError')
+   if(create&&!entries.has(n))entries.set(n,new File([],n))
+   return {getFile:async()=>entries.get(n),createWritable:async()=>{
+    let data
+    return {
+     async write(bytes){data=bytes.slice()},
+     async close(){entries.set(n,new File([data],n))},
+     async abort(){}
+    }
+   }}
+  },
+  async removeEntry(n){assert.ok(entries.delete(n))}
+ }
+}
+function configured(folder,target){
+ return Object.assign(Object.create(Automatic.prototype),{
+  folder,target,config:{mode:target?'custom':'browser'},ready:true,allowed:true,refresh:async()=>{}
+ })
+}
+test('Browser default uses the filename alone for both download routes and CSV',async t=>{
+ const old=globalThis.chrome
+ t.after(()=>{globalThis.chrome=old})
+ const row=sample(doi)
+ const folder=memoryFolder('Downloads')
+ const handler=configured(folder)
+ const api={onDeterminingFilename:event(),onChanged:event(),download:async opt=>{complete(opt);return 3}}
+ globalThis.chrome={downloads:api}
+ function complete(opt){
+  assert.match(opt.filename,/^TLD-[\w.-]+\.pdf$/)
+  folder.entries.set(opt.filename,new File([row.bytes],opt.filename))
+  api.onChanged.emit({id:3,state:{current:'complete'}})
+ }
+ const open=()=>{api.onDeterminingFilename.emit(item(),complete);return true}
+ const signal=AbortSignal.timeout(2000)
+ for(const native of [true,false]){
+  const res=native?await handler.capture(wiley,open,signal):null
+  const output=await receipt(row,native?{saved:res.bytes,path:res.path}:{bytes:row.bytes},handler,signal)
+  assert.equal(output.state,'verified')
+  assert.ok(folder.entries.has(output.saved_file))
+  assert.ok(csvReport([output]).includes(output.saved_file))
+ }
+ assert.equal(folder.entries.size,2)
+})
+test('Custom direct saves work without staging and do not fall back after permission loss',async()=>{
+ const row=sample(doi)
+ const target=memoryFolder('项目 文献')
+ const handler=configured(null,target)
+ const signal=AbortSignal.timeout(2000)
+ const res=await receipt(row,{bytes:row.bytes},handler,signal)
+ assert.equal(res.state,'verified')
+ assert.ok(res.saved_file.startsWith(target.name+'/'))
+ assert.ok(target.entries.has(res.saved_file.split('/')[1]))
+ assert.ok(csvReport([res]).includes(res.saved_file))
+ const blocked=await handler.capture(wiley,()=>assert.fail('unexpected navigation'),signal)
+ assert.match(blocked.message,/暂存/)
+ target.queryPermission=async()=>'denied'
+ const failed=await receipt(row,{bytes:row.bytes},handler,signal)
+ assert.equal(failed.state,'manual')
+ assert.match(failed.note,/授权/)
+ assert.equal(target.entries.size,1)
+})
+test('Custom writes stop on a collision, cancellation or corrupted readback',async()=>{
+ const row=sample(doi)
+ const signal=AbortSignal.timeout(2000)
+ const occupied={queryPermission:async()=>'granted',getFileHandle:async(n,opt)=>{
+  assert.equal(opt.create,false)
+  return {}
+ }}
+ await assert.rejects(writePDF(occupied,wiley,row.bytes,signal),/name_taken/)
+ const folder=memoryFolder('papers')
+ await assert.rejects(writePDF(folder,wiley,row.bytes,AbortSignal.abort()),{name:'AbortError'})
+ assert.equal(folder.entries.size,0)
+ const original=folder.getFileHandle
+ folder.getFileHandle=async(n,opt)=>{
+  const h=await original(n,opt)
+  if(!opt.create){
+   const altered=row.bytes.slice()
+   altered[10]^=1
+   h.getFile=async()=>new File([altered],n)
+  }
+  return h
+ }
+ await assert.rejects(writePDF(folder,wiley,row.bytes,signal),/copy_mismatch/)
+})
+for(const scenario of ['success','write failure','stage changed','same folder','collision']){
+ test('Native PDF to custom folder: '+scenario,async t=>{
+  const old=globalThis.chrome
+  t.after(()=>{globalThis.chrome=old})
+  const row=sample(doi)
+  const folder=memoryFolder('TLD')
+  const target=scenario==='same folder'?folder:memoryFolder('Papers')
+  folder.entries.set('unrelated.pdf',new File(['original'],'unrelated.pdf'))
+  const handler=configured(folder,target)
+  const api={onChanged:event(),onDeterminingFilename:event()}
+  globalThis.chrome={downloads:api}
+  let staged
+  const open=()=>{
+   api.onDeterminingFilename.emit(item(),opt=>{
+    assert.match(opt.filename,/^TLD\/TLD-[\w.-]+\.pdf$/)
+    staged=opt.filename.slice(4)
+    folder.entries.set(staged,new File([row.bytes],staged))
+    api.onChanged.emit({id:3,state:{current:'complete'}})
+   })
+   return true
+  }
+  if(scenario==='collision')folder.getFileHandle=async()=>({})
+  if(scenario==='write failure')target.getFileHandle=async()=>{throw Error('disk full')}
+  if(scenario==='stage changed'){
+   const get=target.getFileHandle
+   target.getFileHandle=async(n,opt)=>{
+    const altered=row.bytes.slice();altered[11]^=1
+    folder.entries.set(staged,new File([altered],staged))
+    return get(n,opt)
+   }
+  }
+  const result=await handler.capture(wiley,open,AbortSignal.timeout(2000))
+  assert.equal(await folder.entries.get('unrelated.pdf').text(),'original')
+  assert.equal(api.onDeterminingFilename.listeners.size+api.onChanged.listeners.size,0)
+  if(scenario==='collision'){
+   assert.equal(staged,undefined)
+   assert.match(result.message,/未覆盖/)
+   return
+  }
+  assert.equal(folder.entries.has(staged),scenario!=='success')
+  if(scenario==='write failure'){
+   assert.ok(result.message.includes('TLD/'+staged))
+   assert.ok(!result.bytes)
+   return
+  }
+  if(scenario==='stage changed')assert.ok(result.warning.includes(staged))
+  assert.deepEqual(result.bytes,row.bytes)
+  assert.equal(result.path.split('/')[0],target.name)
+  assert.ok(target.entries.has(result.path.split('/')[1]))
+ })
+}

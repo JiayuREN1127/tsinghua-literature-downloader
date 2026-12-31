@@ -3,11 +3,10 @@ import {matchesLink} from './publisher.js'
 
 // A local Blob is identified solely by the ID Chrome returns. For browser
 // navigations bind a single fresh publisher event before suggesting a name.
-export async function watchDownload(job,open,{bytes,signal,timeout=68000,api=chrome.downloads}={}){
+export async function watchDownload(job,open,{bytes,signal,name=destination(job),subfolder=false,timeout=68000,api=chrome.downloads}={}){
  if(signal?.aborted)return {status:'stopped'}
  if(!api?.onChanged||!(bytes?api.download:api.onDeterminingFilename))return {status:'unavailable'}
- const name=destination(job)
- const output={filename:'TLD/'+name,conflictAction:'uniquify'}
+ const output={filename:subfolder?'TLD/'+name:name,conflictAction:'uniquify'}
  const start=Date.now()
  let id=null,url='',done=false,resolve,timer
  const result=new Promise(r=>{resolve=r})
@@ -17,7 +16,7 @@ export async function watchDownload(job,open,{bytes,signal,timeout=68000,api=chr
  function finish(status){
   if(done)return
   done=true
-  resolve(status==='complete'?{status,name}:{status})
+  resolve(status==='complete'?{status,name,path:output.filename}:{status})
  }
  const stop=()=>finish('stopped')
  function suggestName(item,suggest){

@@ -91,7 +91,7 @@ function render(){
    drop(row,f=>verifyFile(r,f))
   }else{
    actions.append(button('再次下载',()=>{
-    if(running||!confirm('仅重新下载 '+r.id+' 这篇文献？保留之前的文件和核验信息。'))return
+    if(running||!canStart()||!confirm('仅重新下载 '+r.id+' 这篇文献？保留之前的文件和核验信息。'))return
     r.previous={sha256:r.sha256,identity:r.identity,pages:r.pages,note:r.note,saved_file:r.saved_file}
     delete r.saved_file
     delete r.sha256;delete r.identity;delete r.pages
@@ -175,12 +175,20 @@ async function verifyFile(r,file,online=false){
  }catch{update(r,'manual',signal.aborted?'已暂停，原文件保留':online?'未完成官网比对，请检查原页和所选文件':'读取失败，请重新选择 PDF')}
  finally{running=false;controller=null;render()}
 }
+function canStart(){
+ if(automatic.changing){message('请先完成下载位置设置。');return false}
+ if(automatic.allowed&&(!automatic.config||automatic.target&&!automatic.ready)){
+  message('请检查下载位置和目录授权后再试。')
+  return false
+ }
+ return true
+}
 async function start(batch){
  if(running||!batch.length)return
  await automatic.initial
  const here=await chrome.tabs.getCurrent()
  if(here.windowId!==library.windowId)return message('文献窗口已改变，请刷新本页后再试。')
- if(running)return
+ if(running||!canStart())return
  running=true;controller=new AbortController()
  const {signal}=controller
  const paused=new Set()
@@ -218,7 +226,8 @@ $('prev').onclick=()=>{page--;render();window.scrollTo(0,0)}
 $('next').onclick=()=>{page++;render();window.scrollTo(0,0)}
 $('export').onclick=()=>save(new Blob([csvReport(rows)],{type:'text/csv;charset=utf-8'}),'TLD-'+new Date().toISOString().replace(/[^\d]/g,'').slice(0,14)+'.csv')
 $('help').onclick=()=>{
- $('diagnostic').hidden=running||!automatic.ready
+ $('diagnostic').hidden=running||automatic.changing||!automatic.ready
+ $('testResult').textContent='在当前下载位置保存一份单页测试 PDF，不联网，不修改清单。'
  $('guide').showModal()
 }
 $('testSave').onclick=async()=>{
@@ -234,7 +243,7 @@ $('testSave').onclick=async()=>{
   const result=await receipt({title,doi},{bytes},automatic,controller.signal,show)
   show(result.state==='verified'&&result.saved_file?
    '测试成功，已读回并核验 1 页。测试文件可删除。'+result.saved_file:result.note)
- }catch{show('测试未完成，请检查下载权限和 TLD 文件夹。')}
+ }catch{show('测试未完成，请检查下载权限和保存位置。')}
  finally{running=false;controller=null;$('testSave').disabled=false;toolbar(filtered())}
 }
 $('dismiss').onclick=()=>$('guide').close()

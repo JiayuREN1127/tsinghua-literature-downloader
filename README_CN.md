@@ -6,9 +6,9 @@
 
 ## Chrome 独立扩展
 
-[下载 TLD-Chrome-1.1.0.zip](https://github.com/JiayuREN1127/tsinghua-literature-downloader/raw/main/chrome-standalone/TLD-Chrome-1.1.0.zip) 并按[安装说明](chrome-standalone/README.md)加载到 Chrome。可以在浏览器中直接导入文献清单、查询清华馆藏和下载 PDF，使用内置 PDF.js 核验题名与 DOI。独立版无需启动 Mac 应用或安装 Node.js。
+[下载 TLD-Chrome-1.3.0.zip](https://github.com/JiayuREN1127/tsinghua-literature-downloader/raw/main/chrome-standalone/TLD-Chrome-1.3.0.zip) 并按[安装说明](chrome-standalone/README.md)加载到 Chrome。可以在浏览器中直接导入文献清单、查询清华馆藏和下载 PDF，使用内置 PDF.js 核验题名与 DOI。独立版无需启动 Mac 应用或安装 Node.js。
 
-启用自动下载并授权读取 Chrome 下载目录中的 TLD 子文件夹后，插件可自动保存和核验 Wiley 与 ScienceDirect 文章。新版支持 PNAS 馆藏与 Nature 合刊短讯核验。机构登录和人机验证仍由本人完成。
+PDF 默认保存到 Chrome 下载目录。启用自动下载后，可选择自定义文件夹并自动核验。出版商原生下载转存至自定义位置时，需授权读写下载目录中的 TLD 暂存文件夹。插件核对转存结果后会清理本次暂存文件。自动模式支持 11 个平台，机构登录和人机验证仍由本人完成。
 
 ## macOS 应用
 

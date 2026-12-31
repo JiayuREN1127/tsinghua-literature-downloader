@@ -118,7 +118,7 @@ export class Library {
   }
   this.report(row,'busy','正在等待 Chrome 保存 PDF，若出现验证请在文献窗口完成')
   const res=await this.automatic.capture(job,open,signal)
-  if(res.bytes)return {saved:res.bytes,name:res.name,excerpt:e.natureExcerpt}
+  if(res.bytes)return {saved:res.bytes,path:res.path,warning:res.warning,excerpt:e.natureExcerpt}
   return this.report(row,'manual',res.message)
  }
  async run(row,signal,paused=new Set(),localHighlight=false){
