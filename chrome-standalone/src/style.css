@@ -45,3 +45,8 @@ dialog{color:var(--ink);border:1px solid var(--line);border-radius:16px;width:mi
 dialog::backdrop{background:#191a3333}dialog ol{padding-left:20px}dialog li{margin:9px 0}dialog .actions{margin-top:20px;justify-content:flex-end}
 @media(max-width:850px){.inputs{grid-template-columns:1fr}.drop{min-height:145px}.cap{display:none}.row{grid-template-columns:68px 1fr;padding:14px;gap:8px}.row .status,.row .actions{grid-column:2}.tools input[type=search]{max-width:46vw}.top{margin:22px 0}#entry{margin-top:24px}.inputs{padding:20px}.intro p{font-size:14px}}
 @media(max-width:540px){nav{width:100%;justify-content:flex-end}.brand h1{font-size:16px}.row{grid-template-columns:1fr}.row .status,.row .actions{grid-column:1}.intro h2{font-size:23px}.top .actions{gap:6px}.top button{font-size:13px;padding-inline:10px}}
+
+#diagnostic{display:flex;gap:12px;align-items:center;padding:14px 0;margin-bottom:16px;border-block:1px solid var(--line)}
+#diagnostic button{flex:none}
+#testResult{margin:0;font-size:13px;overflow-wrap:anywhere}
+@media(max-width:540px){#diagnostic{align-items:flex-start;flex-direction:column}}

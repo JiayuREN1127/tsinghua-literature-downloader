@@ -20,27 +20,42 @@ with tempfile.TemporaryDirectory(prefix='.tmp',dir=root) as td:
     out=t/name
     shutil.copytree(source,out,ignore=shutil.ignore_patterns('.DS_Store'))
     archive=os.getenv('PDFJS_TGZ')
-    if not archive:
+    # Reuse only the three pinned Mozilla files from our checked-in release.
+    # No prior extension code is carried forward.
+    previous=root/'TLD-Chrome-1.1.0.zip'
+    if not archive and previous.is_file():
+        expected='86a9fed38849d6d68c3fc5fb314028e196769ca4f5d4f829417122c70a939b5a'
+        if hashlib.sha256(previous.read_bytes()).hexdigest()!=expected:
+            raise SystemExit('Cached PDF.js bundle checksum mismatch')
+        with zipfile.ZipFile(previous) as z:
+            for f in ['pdf.min.mjs','pdf.worker.min.mjs','PDFJS-LICENSE.txt']:
+                (out/f).write_bytes(z.read(f))
+    elif not archive:
         archive=t/'pdfjs.tgz'
         with urllib.request.urlopen(url, timeout=90) as response, archive.open('wb') as target:
             shutil.copyfileobj(response,target)
-    if base64.b64encode(hashlib.sha512(Path(archive).read_bytes()).digest()).decode()!=digest:
-        raise SystemExit('PDF.js checksum mismatch')
-    with tarfile.open(archive,'r:gz') as src:
-        for f in ['build/pdf.min.mjs','build/pdf.worker.min.mjs','LICENSE']:
-            data=src.extractfile('package/'+f).read()
-            (out/('PDFJS-LICENSE.txt' if f=='LICENSE' else Path(f).name)).write_bytes(data)
+    if archive:
+        if base64.b64encode(hashlib.sha512(Path(archive).read_bytes()).digest()).decode()!=digest:
+            raise SystemExit('PDF.js checksum mismatch')
+        with tarfile.open(archive,'r:gz') as src:
+            for f in ['build/pdf.min.mjs','build/pdf.worker.min.mjs','LICENSE']:
+                data=src.extractfile('package/'+f).read()
+                (out/('PDFJS-LICENSE.txt' if f=='LICENSE' else Path(f).name)).write_bytes(data)
     shutil.copy(skill/'LICENSE',out/'LICENSE.txt')
     import sys
     sys.path.insert(0,str(desktop))
     from platforms import write_routes
     write_routes(skill/'scripts/route-papers.mjs',out/'routes.js')
     shutil.copy(desktop/'chrome/page.js',out/'page.js')
-    shutil.copy(desktop/'chrome/saving.js',out/'saving.js')
     # Share the tested, browser-safe subset without bundling filesystem code.
     def part(s,a,b):
         assert s.count(a)==1 and s.count(b)==1,(a,b)
         return s[s.index(a):s.index(b)].strip()+'\n'
+    saving=(desktop/'chrome/saving.js').read_text()
+    # Keep the publisher guards and filename rules. Standalone tracks both
+    # native downloads and local Blob IDs with its own transfer.js.
+    (out/'saving.js').write_text(part(saving,'// Only observe','export async function watchDownload(')
+        +saving[saving.index('// Runs only in the specific article tab.'):])
     imp=(desktop/'engine/import.mjs').read_text()
     reader=part(imp,'const txt =','function xlsx(')+part(imp,'function parse(','export function readInput(')
     reader+='export function readInput(text,ext=""){\n const rows=parse(text,ext)\n'+part(imp,'if(!rows.length)throw','export async function enrich(')

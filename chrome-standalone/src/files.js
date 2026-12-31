@@ -24,13 +24,15 @@ export async function checkPDF(row,bytes,excerpt){
    title:info?.Title,doi:info?.DOI||metadata?.get('prism:doi')||metadata?.get('dc:identifier'),
    pages:doc.numPages,excerpt
   })
-  const hash=await crypto.subtle.digest('SHA-256',bytes)
-  const sha256=Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')
-  return {...proof,pages:doc.numPages,sha256}
+  return {...proof,pages:doc.numPages,sha256:await digest(bytes)}
  }finally{
   clearTimeout(timer)
   await task.destroy().catch(()=>{})
  }
+}
+export async function digest(bytes){
+ const hash=await crypto.subtle.digest('SHA-256',bytes)
+ return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')
 }
 export function filename(row){
  const name=(row.title||row.doi).normalize('NFKC').replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim()
@@ -43,7 +45,7 @@ export function save(blob,name){
  try{a.click()}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),90000)}
 }
 export function csvReport(rows){
- const columns=['id','doi','title','author','year','journal','provider','state','note','pages','identity','sha256','previous_sha256']
+ const columns=['id','doi','title','author','year','journal','provider','state','note','pages','identity','sha256','previous_sha256','saved_file']
  const quote=x=>'"'+String(x??'').replace(/"/g,'""').replace(/^[\s]*[=+\-@]/,s=>"'"+s)+'"'
  return '\ufeff'+[columns.join(','),...rows.map(row=>columns.map(k=>quote(k==='previous_sha256'?row.previous?.sha256:row[k])).join(','))].join('\r\n')
 }

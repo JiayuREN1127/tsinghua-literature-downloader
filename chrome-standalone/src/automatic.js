@@ -1,4 +1,5 @@
-import {downloadGrant,hasGrant,watchDownload} from './saving.js'
+import {downloadGrant,hasGrant} from './saving.js'
+import {watchDownload} from './transfer.js'
 
 // Persist a handle, not the directory contents. Never enumerate the folder.
 async function remember(handle){
@@ -57,7 +58,7 @@ export class Automatic {
    catch{notify('请在 Chrome 扩展设置中检查权限。')}
   }
   chrome.permissions.onRemoved.addListener(()=>this.refresh())
-  this.refresh()
+  this.initial=this.refresh()
  }
  async refresh(){
   this.allowed=await hasGrant()
@@ -67,20 +68,29 @@ export class Automatic {
   this.pick.hidden=!this.allowed||!!this.ready
   this.off.hidden=!this.allowed
   this.label.textContent=this.ready?'已开启自动保存与核验 · 下载目录 / TLD':this.allowed?
-    '请选择下载目录中的 TLD 子文件夹，首次使用可在选择框内新建。未授权时只自动保存。':
-    '启用后，自动保存 Wiley、ScienceDirect 和 Nature 短讯 PDF。仅匹配本次任务的新下载。'
+    '已开启保存。授权读取下载目录里的 TLD 文件夹后，才能自动核验已保存的文件。':
+    '适用于所有支持的平台。仅匹配本次任务的新下载，保存后从 TLD 文件夹读回核验。'
  }
  setBusy(busy){for(const b of [this.pick,this.off,this.grant])b.disabled=busy}
- async capture(job,open,signal){
-  const r=await watchDownload(job,open,{signal})
+ async capture(job,open,signal,bytes){
+  const r=await watchDownload(job,open,{signal,bytes})
   signal.throwIfAborted()
-  if(r.status==='complete'&&this.ready){
-   try{return {bytes:await loadNewPDF(this.folder,r.name)}}
-   catch{return {message:'下载已完成，但读取失败。请检查 TLD 目录或选择文件核验。'}}
+  if(r.status==='complete'){
+   if(!this.ready)return {message:'Chrome 已完成下载。请授权 TLD 文件夹或选择文件核验。'}
+   try{
+    const saved=await loadNewPDF(this.folder,r.name)
+    signal.throwIfAborted()
+    return {bytes:saved,name:r.name}
+   }catch{
+    signal.throwIfAborted()
+    await this.refresh()
+    return {message:'Chrome 已完成下载，但未读到对应 PDF。请检查 TLD 目录和读取权限，或选择文件核验。'}
+   }
   }
   const reason={
-   complete:'已下载到 TLD，选择文件核验。',no_link:'未找到匹配的 PDF 链接，请检查原页。',interrupted:'Chrome 下载中断，请检查下载记录。',
-   incomplete:'文件仍在传输，请在保存后核验。',no_file:'未检测到匹配文件。请检查出版商验证页或预览页。',unavailable:'未取得下载权限，请在原页保存文件。'
+   no_link:'未找到匹配的 PDF 链接，请检查原页。',interrupted:'Chrome 下载中断，请检查下载记录。',
+   not_started:'Chrome 未能开始保存，请检查下载设置。',incomplete:'尚未确认保存完成，请检查下载进度。',
+   no_file:'未检测到匹配文件。请检查出版商验证页或预览页。',unavailable:'未取得下载权限，请在原页保存文件。'
   }
   return {message:reason[r.status]||'请检查浏览器下载状态。'}
  }

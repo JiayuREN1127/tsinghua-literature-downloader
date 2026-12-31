@@ -1,6 +1,7 @@
 import {routes,providerFor,resolver} from './routes.js'
 import {inPage} from './page.js'
 import {startPublisher} from './saving.js'
+import {articleTarget,nativeSites} from './publisher.js'
 
 const delay=ms=>new Promise(r=>setTimeout(r,ms))
 const blocked=c=>c?.cas||c?.captcha||c?.cloudflare
@@ -76,7 +77,7 @@ export class Library {
   const p=await this.owned(row.doi)
   if(!p)throw Error('原页已关闭或移出下载窗口')
   const m={op,doi:row.doi,title:row.title||row.doi,pii:row.pii,db:p.db,...extra}
-  const func=op==='startPDF'?startPublisher:op==='title'?titleOfArticle:op==='link'?followArticleLink:inPage
+  const func=op==='target'?articleTarget:op==='startPDF'?startPublisher:op==='title'?titleOfArticle:op==='link'?followArticleLink:inPage
   const args=op==='link'?[extra.link]:op==='title'?[]:[m]
   const v=await this.io.scripting.executeScript({target:{tabId:p.tab},world:'ISOLATED',func,args}).catch(()=>[])
   if(this.pages.get(row.doi)!==p)throw Error('原页已移出下载窗口')
@@ -104,6 +105,21 @@ export class Library {
   signal.throwIfAborted()
   if(!safePaper(link,p.db,c.host,row,info.pii))return false
   return !!await this.exec(row,'link',{link})
+ }
+ async capture(row,p,c,info,e,signal){
+  const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title}
+  let open=()=>this.exec(row,'startPDF',job)
+  if(nativeSites.has(p.db)){
+   const link=await this.exec(row,'target',{host:c.host})
+   signal.throwIfAborted()
+   if(!link)return this.report(row,'manual','未找到与本篇匹配的全文链接，请查看原页')
+   job.link=link
+   open=()=>this.exec(row,'target',{host:c.host,expected:link})
+  }
+  this.report(row,'busy','正在等待 Chrome 保存 PDF，若出现验证请在文献窗口完成')
+  const res=await this.automatic.capture(job,open,signal)
+  if(res.bytes)return {saved:res.bytes,name:res.name,excerpt:e.natureExcerpt}
+  return this.report(row,'manual',res.message)
  }
  async run(row,signal,paused=new Set(),localHighlight=false){
   const report=(state,note)=>this.report(row,state,note)
@@ -190,13 +206,7 @@ export class Library {
      if(!e.login&&Date.now()-withoutArticle<6000){await delay(750);continue}
      return report('verify','请在原页确认机构全文权限，再点「继续」')
     }
-    if(this.automatic?.allowed){
-     const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title}
-     report('busy','正在等待浏览器保存 PDF，请在文献窗口完成必要的验证')
-     const res=await this.automatic.capture(job,()=>this.exec(row,'startPDF',job),signal)
-     if(res.bytes)return {saved:res.bytes}
-     return report('manual',res.message)
-    }
+    if(this.automatic?.allowed)return this.capture(row,p,c,info,e,signal)
     if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」')
     return report('manual','请从原页打开 PDF，保存后选「核验文件」')
    }
@@ -215,6 +225,16 @@ export class Library {
    }
    if(e.login&&!e.full&&!e.nature&&!e.springer&&!e.oxford&&!e.pnas)return report('verify',gate)
    signal.throwIfAborted()
+   if(this.automatic?.allowed&&nativeSites.has(p.db)){
+    // Some platforms render the link after the article metadata.
+    const available={nature:e.nature,springer:e.springer,proquest:e.anchor,oxford:e.oxford,
+     tandfonline:e.tf,jstor:info.pdfUrl}
+    if(!available[p.db]){
+     withoutArticle ||= Date.now()
+     if(Date.now()-withoutArticle<6000){await delay(600);continue}
+    }
+    return this.capture(row,p,c,info,e,signal)
+   }
    report('busy','正在读取正文 PDF')
    const bytes=await this.collect(row,signal)
    signal.throwIfAborted()
@@ -222,14 +242,7 @@ export class Library {
     await this.focus(row.doi)
     return report('verify','出版商返回网页或访问限制，请在原页确认全文权限后继续')
    }
-   if(bytes)return e.natureExcerpt?{bytes,excerpt:e.natureExcerpt}:bytes
-   if(p.db==='nature'&&this.automatic?.ready&&/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(row.doi)){
-    const job={db:p.db,doi:row.doi,title:row.title}
-    report('busy','正在等待浏览器保存 Nature 原版 PDF')
-    const res=await this.automatic.capture(job,()=>this.exec(row,'startPDF',job),signal)
-    if(res.bytes)return {saved:res.bytes,excerpt:e.natureExcerpt}
-    return report('manual',res.message)
-   }
+   if(bytes)return {bytes,excerpt:e.natureExcerpt}
    return report('manual','未取得完整 PDF，请检查原页的全文入口')
   }
   report('waiting','页面超时，已保留原页')

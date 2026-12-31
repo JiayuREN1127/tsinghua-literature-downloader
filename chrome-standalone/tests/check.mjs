@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.1.0'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.2.0'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -90,7 +90,8 @@ test('Local PDF.js checks identity, rejects wrong DOI and HTML',async t=>{
  await assert.rejects(checkPDF({title,doi},new TextEncoder().encode('<html>Verification</html>')))
 })
 
-const {matchesDownload,watchDownload,destination,startPublisher}=await load('saving.js')
+const {matchesDownload,destination,startPublisher}=await load('saving.js')
+const {watchDownload}=await load('transfer.js')
 const {loadNewPDF}=await load('automatic.js')
 const {identify}=await load('records.js')
 const wiley={db:'wiley',doi,title}
@@ -225,4 +226,157 @@ test('Nature local comparison cannot trigger an unrelated publisher download',as
  const result=await lib.run(row,new AbortController().signal,new Set(),true)
  assert.deepEqual(result,{excerpt:'evidence'})
  assert.equal(Object.hasOwn(row,'natureExcerpt'),false)
+})
+
+const {Automatic}=await load('automatic.js')
+const {receipt}=await load('receipt.js')
+const {sample}=await load('sample.js')
+const {watchDownload:track}=await load('transfer.js')
+const {matchesLink,articleTarget}=await load('publisher.js')
+const {digest}=await load('files.js')
+
+test('Blob saves track only the returned ID, including fast completion and abort',async()=>{
+ for(const mode of ['complete','interrupted','stopped','incomplete','not_started']){
+  const c=new AbortController()
+  let blob
+  const api={onChanged:event(),async download(options){
+   assert.equal(options.conflictAction,'uniquify')
+   assert.equal(options.saveAs,false)
+   assert.match(options.filename,/^TLD\/TLD-10\.1000_demo-[a-f0-9-]+\.pdf$/)
+   blob=options.url
+   assert.match(blob,/^blob:/)
+   api.onChanged.emit({id:44,state:{current:'complete'}})
+   if(mode==='not_started')throw Error('failed')
+   if(mode==='stopped')c.abort()
+   if(mode!=='incomplete')api.onChanged.emit({id:3,state:{current:mode}})
+   return 3
+  }}
+  const result=await track({doi},null,{bytes:sample().bytes,api,signal:c.signal,timeout:55})
+  assert.equal(result.status,mode)
+  assert.equal(api.onChanged.listeners.size,0)
+  await assert.rejects(fetch(blob))
+ }
+})
+test('Automation cannot count a missing, altered, interrupted or mismatched file',async()=>{
+ const row=sample()
+ const {signal}=new AbortController()
+ const bad=row.bytes.slice();bad[12]^=1
+ for(const res of [{message:'missing'},{bytes:bad},{bytes:row.bytes.slice(0,-12)}]){
+  const out=await receipt(row,{bytes:row.bytes},{allowed:true,capture:async()=>res},signal)
+  assert.equal(out.state,'manual')
+  assert.equal(out.proof,undefined)
+ }
+ const reject={allowed:true,capture:async()=>assert.fail('unexpected save')}
+ assert.equal((await receipt(row,{bytes:sample('10.1000/other').bytes},reject,signal)).state,'manual')
+ assert.equal((await receipt(row,{saved:sample('10.1000/other').bytes},reject,signal)).state,'manual')
+ assert.equal((await receipt(row,{bytes:new TextEncoder().encode('<html>no PDF</html>')},reject,signal)).state,'manual')
+ assert.equal((await receipt(row,{bytes:row.bytes,local:true},reject,signal)).state,'verified')
+ assert.equal((await receipt(row,{bytes:row.bytes},reject,AbortSignal.abort()).catch(e=>e.name)),'AbortError')
+})
+test('Exact link binding excludes other articles, extension downloads and untrusted redirects',()=>{
+ const job={db:'oxford',link:'https://academic.oup.com/example/article-pdf/1/123.pdf?x=1'}
+ const start=Date.now()
+ const valid={...item(),url:job.link,finalUrl:'https://abc.silverchair-cdn.com/content.pdf'}
+ assert.ok(matchesLink(valid,job,start))
+ for(const change of [{url:job.link+'2'},{finalUrl:'https://example.org/file.pdf'},{incognito:true},{byExtensionId:'X'},
+  {url:'http://academic.oup.com/example/article-pdf/1/123.pdf?x=1'},{mime:'text/html'},{startTime:new Date(0).toISOString()}]){
+  assert.equal(matchesLink({...valid,...change},job,start),false)
+ }
+})
+const platforms=[
+ ['wiley','onlinelibrary.wiley.com','/doi/10.1000/demo','/doi/pdf/10.1000/demo'],
+ ['sciencedirect','www.sciencedirect.com','/science/article/pii/S012345','/science/article/pii/S012345/pdfft'],
+ ['nature','www.nature.com','/articles/example','/articles/example.pdf','10.1038/example'],
+ ['springer','link.springer.com','/article/10.1000/demo','/content/pdf/10.1000/demo.pdf'],
+ ['tandfonline','www.tandfonline.com','/doi/full/10.1000/demo','/doi/epdf/10.1000/demo'],
+ ['oxford','academic.oup.com','/journal/article/1/2','/journal/article-pdf/1/2/test.pdf'],
+ ['jstor','www.jstor.org','/stable/100001','/stable/pdf/100001.pdf','10.2307/100001'],
+ ['proquest','www.proquest.com','/docview/123','https://media.proquest.com/media/hms/OBJ/123/test.pdf'],
+ ['pnas','www.pnas.org','/doi/10.1073/pnas.0000000000','/doi/pdf/10.1073/pnas.0000000000','10.1073/pnas.0000000000'],
+ ['ebsco','research.ebsco.com','/viewer/123','https://content.ebscohost.com/abc/cds/retrieve?file=123'],
+ ['sage','sage.cnpereading.com','/article/123','/storage/sage/journal/123.pdf']
+]
+for(const [db,host,article,target,identifier=doi] of platforms){
+ test('Simulated article to confirmed PDF: '+db,async t=>{
+  const original=new Map(['document','location','fetch','chrome'].map(k=>[k,globalThis[k]]))
+  t.after(()=>{for(const [k,v] of original)globalThis[k]=v})
+  const local=sample(identifier)
+  const row={doi:identifier,title:local.title,provider:db}
+  const native=!['pnas','ebsco','sage'].includes(db)
+  const signal=AbortSignal.timeout(3000)
+  const location=new URL('https://'+host+article)
+  const link=new URL(target,location).href
+  let filename,file,clicked=0,reads=0,fetches=0
+  const done=()=>api.onChanged.emit({id:31,state:{current:'complete'}})
+  function write(name,data){
+   assert.ok(!file,'one save per article')
+   assert.match(name,/^TLD\/TLD-[\w.-]+\.pdf$/)
+   filename=name.slice(4);file=new File([data],filename)
+   done()
+  }
+  const api={onChanged:event(),onDeterminingFilename:event(),async download(opts){
+   assert.equal(native,false)
+   const buf=await (await original.get('fetch')(opts.url)).arrayBuffer()
+   write(opts.filename,buf)
+   return 31
+  }}
+  const makeLink=href=>({href,getClientRects:()=>[{}],getAttribute:()=>'',innerText:'View PDF',remove(){},click(){
+   clicked++
+   assert.equal(native,true)
+   api.onDeterminingFilename.emit({...item(31),url:this.href},x=>{
+    if(x)write(x.filename,local.bytes)
+   })
+  }})
+  globalThis.location=location
+  globalThis.document={title:local.title,readyState:'complete',body:{innerText:'Full Access',append(){}},
+   links:[makeLink(link)],scripts:[{textContent:target}],createElement:()=>makeLink(''),
+   querySelector:q=>q.includes('citation_doi')?{content:identifier}:null}
+  globalThis.fetch=async(url,options)=>{
+   fetches++
+   assert.equal(native,false)
+   assert.equal(url,link)
+   if(db==='ebsco')assert.equal(options.credentials,'omit')
+   return new Response(local.bytes,{headers:{'Content-Type':'application/pdf'}})
+  }
+  if(db==='ebsco'){
+   const perf=globalThis.performance
+   globalThis.performance={getEntriesByType:()=>[{name:link}]}
+   t.after(()=>{globalThis.performance=perf})
+  }
+  globalThis.chrome={downloads:api}
+  const folder={name:'TLD',queryPermission:async()=> 'granted',getFileHandle:async(name,options)=>{
+   assert.equal(name,filename);assert.equal(options.create,false);reads++
+   return {getFile:async()=>file}
+  }}
+  const handler=Object.assign(Object.create(Automatic.prototype),{ready:true,allowed:true,folder})
+  const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4})},
+   scripting:{executeScript:async({func,args})=>[{result:await func(...args)}]}}
+  const library=new Library(4,(_,state,note)=>{if(state!=='busy')assert.fail(note)},io,handler)
+  library.pages.set(row.doi,{tab:11,db})
+  const source=await library.run(row,signal)
+  const result=await receipt(row,source,handler,signal)
+  assert.equal(result.state,'verified')
+  assert.equal(result.proof.sha256,await digest(local.bytes))
+  assert.equal(result.proof.identity,'doi_title')
+  assert.equal(result.saved_file,'TLD/'+filename)
+  assert.equal(reads,1)
+  assert.equal(clicked+fetches,1)
+  assert.equal(api.onDeterminingFilename.listeners.size+api.onChanged.listeners.size,0)
+  const csv=csvReport([{...row,...result}])
+  assert.ok(csv.includes(result.saved_file))
+  assert.ok(!csv.includes('https://'))
+ })
+}
+test('Publisher tab changes and login gates block native links',()=>{
+ const job={db:'jstor',host:'www.jstor.org',doi:'10.2307/123',title}
+ globalThis.location=new URL('https://www.jstor.org/stable/123')
+ globalThis.document={title,body:{innerText:'Full Access'},links:[],querySelector:()=>null}
+ const expected=articleTarget(job)
+ assert.equal(expected,'https://www.jstor.org/stable/pdf/123.pdf')
+ document.querySelector=key=>key.includes('terms-and-conditions')?{}:null
+ assert.equal(articleTarget({...job,expected}),null)
+ document.querySelector=()=>null;document.title='Just a moment'
+ assert.equal(articleTarget({...job,expected}),null)
+ document.title=title;location.pathname='/stable/124'
+ assert.equal(articleTarget({...job,expected}),null)
 })
