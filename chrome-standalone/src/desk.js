@@ -159,7 +159,8 @@ async function verify(r,source,signal){
  if(result.proof)Object.assign(r,result.proof)
  if(result.saved_file)r.saved_file=result.saved_file
  update(r,result.state,result.note)
- if(result.state==='verified'&&!source.local)await library.release(r.doi)
+ await library.finish(r,result,source.local,signal)
+ if(!library.pages.has(r.doi))render()
  return result.fault
 }
 async function verifyFile(r,file,online=false){
@@ -173,7 +174,6 @@ async function verifyFile(r,file,online=false){
   signal.throwIfAborted()
   if(online&&!evidence?.excerpt)return
   await verify(r,{bytes:new Uint8Array(await file.arrayBuffer()),local:true,excerpt:evidence?.excerpt},signal)
-  if(online&&r.state==='verified')await library.release(r.doi)
  }catch{update(r,'manual',signal.aborted?'已暂停，原文件保留':online?'未完成官网比对，请检查原页和所选文件':'读取失败，请重新选择 PDF')}
  finally{running=false;controller=null;render()}
 }

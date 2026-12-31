@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.1'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.2'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -306,7 +306,8 @@ for(const [db,host,article,target,identifier=doi] of platforms){
   const signal=AbortSignal.timeout(3000)
   const location=new URL('https://'+host+article)
   const link=new URL(target,location).href
-  let filename,file,clicked=0,reads=0,fetches=0
+  let filename,file,clicked=0,reads=0,fetches=0,child
+  const closed=[]
   const done=()=>api.onChanged.emit({id:31,state:{current:'complete'}})
   function write(name,data){
    assert.ok(!file,'one save per article')
@@ -323,6 +324,8 @@ for(const [db,host,article,target,identifier=doi] of platforms){
   const makeLink=href=>({href,getClientRects:()=>[{}],getAttribute:()=>'',innerText:'View PDF',remove(){},click(){
    clicked++
    assert.equal(native,true)
+   child={id:12,windowId:4,openerTabId:11,url:this.href}
+   io.tabs.onCreated.emit(child)
    api.onDeterminingFilename.emit({...item(31),url:this.href},x=>{
     if(x)write(x.filename,local.bytes)
    })
@@ -349,7 +352,8 @@ for(const [db,host,article,target,identifier=doi] of platforms){
    return {getFile:async()=>file}
   }}
   const handler=Object.assign(Object.create(Automatic.prototype),{ready:true,allowed:true,folder,config:{mode:'tld'}})
-  const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4})},
+  const io={tabs:{onCreated:event(),onRemoved:event(),onDetached:event(),
+   get:async id=>id===12?child:{windowId:4},remove:async id=>closed.push(id)},
    scripting:{executeScript:async({func,args})=>[{result:await func(...args)}]}}
   const library=new Library(4,(_,state,note)=>{if(state!=='busy')assert.fail(note)},io,handler)
   library.pages.set(row.doi,{tab:11,db})
@@ -361,6 +365,9 @@ for(const [db,host,article,target,identifier=doi] of platforms){
   assert.equal(result.saved_file,'TLD/'+filename)
   assert.equal(reads,1)
   assert.equal(clicked+fetches,1)
+  await library.finish(row,result,false,signal)
+  assert.deepEqual(closed,native?[12,11]:[11])
+  assert.equal(io.tabs.onCreated.listeners.size,0)
   assert.equal(api.onDeterminingFilename.listeners.size+api.onChanged.listeners.size,0)
   const csv=csvReport([{...row,...result}])
   assert.ok(csv.includes(result.saved_file))
@@ -593,4 +600,106 @@ test('At the tab limit a previous article can be released without closing authen
  assert.deepEqual(closed,[8,44])
  assert.equal(r.note,'P3 登录')
  assert.equal(lib.pages.size,13)
+})
+
+function tabFixture(){
+ const closed=[],row={doi,title},parent={id:11,windowId:4},page={tab:11,db:'wiley'}
+ const pdf={id:12,openerTabId:11,windowId:4,url:item().url}
+ const tabs={onCreated:event(),onRemoved:event(),onDetached:event(),
+  get:async id=>id===11?parent:pdf,remove:async id=>{closed.push(id);tabs.onRemoved.emit(id)}}
+ const live=['sms.onlinelibrary.wiley.com',{matches:true}]
+ const io={tabs,scripting:{executeScript:async({args})=>{
+  if(args[0].op==='live')return [{result:live}]
+  assert.equal(args[0].op,'startPDF')
+  tabs.onCreated.emit(pdf)
+  return [{result:true}]
+ }}}
+ const lib=new Library(4,updateRow,io)
+ lib.pages.set(doi,page)
+ const ctl=new AbortController()
+ const capture=async after=>{
+  lib.automatic={capture:async(job,open)=>{
+   assert.equal(await open(),true)
+   return after?.()||{bytes:sample().bytes,path:'Test/example.pdf'}
+  }}
+  return lib.capture(row,page,{host:live[0]},{},{},ctl.signal,{})
+ }
+ return {row,lib,page,closed,parent,pdf,tabs,live,ctl,capture}
+}
+test('Downloaded PDF and its article close only after readback, even with identity pending',async()=>{
+ const {row,lib,closed,tabs,capture,ctl}=tabFixture()
+ const source=await capture(()=>{assert.deepEqual(closed,[])})
+ assert.deepEqual(closed,[12])
+ const result=await receipt(row,source,{},ctl.signal)
+ assert.equal(result.state,'manual')
+ assert.equal(result.saved_file,'Test/example.pdf')
+ await lib.finish(row,result,false,ctl.signal)
+ assert.deepEqual(closed,[12,11])
+ assert.equal(lib.pages.size,0)
+ assert.equal(tabs.onCreated.listeners.size,0)
+})
+test('Local matching files release the original, unconfirmed or interrupted saves keep it',async()=>{
+ for(const [state,file,local,fault,expected] of [
+  ['verified','Test/p.pdf',false,null,true],['verified','',true,null,true],
+  ['verified','',false,null,false],['manual','',true,null,false],
+  ['manual','Test/p.pdf',false,'copy_mismatch',false],['manual','',false,'write',false]]){
+  const {row,lib,closed,ctl}=tabFixture()
+  await lib.finish(row,{state,saved_file:file,fault},local,ctl.signal)
+  assert.deepEqual(closed,expected?[11]:[])
+ }
+})
+test('Pinned, repurposed, moved and authentication pages survive completion',async()=>{
+ for(const mode of ['moved','pinned','login','challenge','other article','other host','pause','lost','navigating']){
+  const {row,lib,closed,ctl,live,parent,tabs}=tabFixture()
+  if(mode==='moved')tabs.onDetached.emit(11)
+  if(mode==='pinned')parent.pinned=true
+  if(mode==='login')live[1].login=true
+  if(mode==='challenge')live[1].challenge=true
+  if(mode==='other article')live[1].matches=false
+  if(mode==='other host')live[0]='www.nature.com'
+  if(mode==='pause')ctl.abort()
+  if(mode==='navigating')parent.pendingUrl='https://example.org/'
+  if(mode==='lost')tabs.get=async()=>{throw Error('gone')}
+  await lib.finish(row,{state:'verified',saved_file:'p.pdf'},false,ctl.signal)
+  assert.deepEqual(closed,[],mode)
+ }
+})
+test('Only a single matching child opened during the click is eligible for cleanup',async()=>{
+ for(const mode of ['unknown opener','unrelated','wrong DOI','login','new window','pinned','moved back','private','pending','ambiguous','aborted','no readback','error','missing URL']){
+  const {capture,pdf,tabs,ctl,closed,page,lib}=tabFixture()
+  if(mode==='unknown opener')delete pdf.openerTabId
+  if(mode==='unrelated')pdf.openerTabId=70
+  if(mode==='wrong DOI')pdf.url=pdf.url.replace(doi,doi+'x')
+  if(mode==='login')pdf.title='Just a moment...'
+  if(mode==='new window')pdf.windowId=7
+  if(mode==='pinned')pdf.pinned=true
+  if(mode==='private')pdf.incognito=true
+  if(mode==='pending')pdf.pendingUrl='https://example.org/'
+  if(mode==='missing URL')delete pdf.url
+  if(mode==='ambiguous')lib.io.scripting.executeScript=async()=>{
+   tabs.onCreated.emit(pdf);tabs.onCreated.emit({...pdf,id:13});return [{result:true}]
+  }
+  const run=capture(()=>{
+   if(mode==='moved back')tabs.onDetached.emit(12)
+   if(mode==='aborted')ctl.abort()
+   if(mode==='no readback')return {fault:'readback',message:'not saved'}
+   if(mode==='error')throw Error('interrupted')
+  })
+  if(mode==='error')await assert.rejects(run,/interrupted/)
+  else await run
+  assert.deepEqual(closed,[],mode)
+  assert.equal(tabs.onCreated.listeners.size,0)
+  assert.equal(page.pdfTab,undefined)
+ }
+})
+
+test('A delayed PDF tab notification is bound to this transfer and never reused',async()=>{
+ const {lib,pdf,tabs,capture,closed}=tabFixture()
+ lib.io.scripting.executeScript=async()=>[{result:true}]
+ await capture(()=>{tabs.onCreated.emit(pdf)})
+ assert.deepEqual(closed,[12])
+ tabs.onCreated.emit({...pdf,id:15})
+ await capture()
+ assert.deepEqual(closed,[12])
+ assert.equal(tabs.onCreated.listeners.size,0)
 })

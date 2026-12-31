@@ -46,15 +46,20 @@ export class Library {
  constructor(windowId,report,io=chrome,automatic=null){
   this.automatic=automatic
   this.windowId=windowId;this.report=report;this.io=io;this.pages=new Map()
-  const drop=tab=>{for(const [key,v] of this.pages)if(v.tab===tab)this.pages.delete(key)}
+  const drop=tab=>{
+   for(const [key,v] of this.pages){
+    if(v.tab===tab)this.pages.delete(key)
+    else if(v.pdfTab===tab)delete v.pdfTab
+   }
+  }
   io.tabs.onRemoved.addListener(drop)
   io.tabs.onDetached.addListener(drop)
  }
- async owned(key){
+ async owned(key,closing=false){
   const page=this.pages.get(key)
   if(!page)return null
   const t=await this.io.tabs.get(page.tab).catch(()=>null)
-  if(!t||t.incognito||t.windowId!==this.windowId||this.pages.get(key)!==page){
+  if(!t||t.pinned||t.incognito||(closing&&t.pendingUrl)||t.windowId!==this.windowId||this.pages.get(key)!==page){
    if(this.pages.get(key)===page)this.pages.delete(key)
    return null
   }
@@ -66,12 +71,28 @@ export class Library {
   await this.io.tabs.update(p.tab,{active:true})
   return true
  }
- async release(key){
-  const p=await this.owned(key)
-  if(p){
+ async release(key,signal){
+  const p=await this.owned(key,true)
+  if(p&&!signal?.aborted){
    this.pages.delete(key)
    await this.io.tabs.remove(p.tab).catch(()=>{})
   }
+ }
+ // A manual file can be chosen long after the original query. Recheck the
+ // actual article before closing it, even when its tab ID is still ours.
+ async finish(row,result,local,signal){
+  if(signal.aborted||result.fault||!(result.saved_file||local&&result.state==='verified'))return
+  const p=this.pages.get(row.doi)
+  if(!p?.db)return
+  const live=await this.exec(row,'live').catch(()=>null)
+  if(signal.aborted||this.pages.get(row.doi)!==p)return
+  const [host,e]=live||[]
+  if(!e?.matches||!allowed(p.db,host,row.doi)||e.challenge||e.denied||e.login&&!e.full){
+   // Also exclude a repurposed tab from future tab-limit cleanup.
+   this.pages.delete(row.doi)
+   return
+  }
+  await this.release(row.doi,signal)
  }
  async exec(row,op,extra={}){
   const p=await this.owned(row.doi)
@@ -106,6 +127,28 @@ export class Library {
   if(!safePaper(link,p.db,c.host,row,info.pii))return false
   return !!await this.exec(row,'link',{link})
  }
+ // Listen only around the publisher click. Never infer ownership from
+ // the active tab, a matching hostname alone or a scan of existing tabs.
+ watchPDF(p){
+  let count=0
+  const created=t=>{
+   if(t.openerTabId!==p.tab||t.windowId!==this.windowId||t.incognito||!Number.isInteger(t.id))return
+   if(++count===1&&!t.pinned)p.pdfTab=t.id
+   else delete p.pdfTab
+  }
+  this.io.tabs.onCreated.addListener(created)
+  return ()=>this.io.tabs.onCreated.removeListener(created)
+ }
+ async closePDF(row,p,job,host,signal){
+  const id=p.pdfTab
+  if(id===undefined||signal.aborted)return
+  const t=await this.io.tabs.get(id).catch(()=>null)
+  if(!t||t.windowId!==this.windowId||t.incognito||t.pinned||t.openerTabId!==p.tab||
+     !t.url||t.pendingUrl||/just a moment|verif|captcha|sign in|log in|验证|登录/i.test(t.title||''))return
+  if(job.link?t.url!==job.link:!safePaper(t.url,p.db,host,row,job.pii))return
+  if(!signal.aborted&&this.pages.get(row.doi)===p&&p.pdfTab===id)
+   await this.io.tabs.remove(id).catch(()=>{})
+ }
  async capture(row,p,c,info,e,signal,attempt){
   const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title}
   let open=()=>this.exec(row,'startPDF',job)
@@ -117,7 +160,19 @@ export class Library {
    open=()=>this.exec(row,'target',{host:c.host,expected:link})
   }
   this.report(row,'busy','正在等待 Chrome 保存 PDF，若出现验证请在文献窗口完成')
-  const res=await this.automatic.capture(job,open,signal)
+  let res,stop
+  try{
+   // Chrome can announce the child after executeScript has returned.
+   // Keep the listener bounded by the transfer, including abort and timeout.
+   res=await this.automatic.capture(job,()=>{
+    stop=this.watchPDF(p)
+    return open()
+   },signal)
+   if(res.bytes&&res.path&&!res.fault)await this.closePDF(row,p,job,c.host,signal)
+  }finally{
+   stop?.()
+   delete p.pdfTab
+  }
   if(res.bytes)return {saved:res.bytes,path:res.path,warning:res.warning,excerpt:e.natureExcerpt}
   attempt.fault=res.fault
   return this.report(row,'manual',res.message)
