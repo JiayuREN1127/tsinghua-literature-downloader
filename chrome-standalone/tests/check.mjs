@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.0'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.1'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -216,14 +216,14 @@ test('Nature local comparison cannot trigger an unrelated publisher download',as
   assert.equal(op,'inspect')
   return [{host:'onlinelibrary.wiley.com'},{fullAccess:true},{matches:true}]
  }
- await lib.run(row,new AbortController().signal,new Set(),true)
+ await lib.run(row,new AbortController().signal,{},true)
  assert.deepEqual(states,['manual'])
  lib.pages.set(row.doi,{tab:3,db:'nature'})
  lib.exec=async(_,op)=>{
   assert.equal(op,'inspect')
   return [{host:'www.nature.com'},{},{matches:true,loaded:true,nature:true,natureExcerpt:'evidence'}]
  }
- const result=await lib.run(row,new AbortController().signal,new Set(),true)
+ const result=await lib.run(row,new AbortController().signal,{},true)
  assert.deepEqual(result,{excerpt:'evidence'})
  assert.equal(Object.hasOwn(row,'natureExcerpt'),false)
 })
@@ -520,3 +520,77 @@ for(const scenario of ['success','write failure','stage changed','same folder','
   assert.ok(target.entries.has(result.path.split('/')[1]))
  })
 }
+
+const {runBatch}=await load('batch.js')
+const updateRow=(row,state,note)=>{Object.assign(row,{state,note})}
+async function simulateBatch(cases){
+ const rows=cases.map(([db,state,fault],i)=>({id:'P'+(i+1),doi:doi+i,db,outcome:state,fault,provider:'old'}))
+ const library={pages:new Map(),async run(r,signal,attempt){
+  if(attempt.paused.has(r.db))return updateRow(r,'waiting',attempt.paused.get(r.db))
+  attempt.provider=r.db
+  if(r.outcome==='throw')throw new TypeError()
+  return {state:r.outcome,fault:r.fault}
+ }}
+ await runBatch(rows,new AbortController().signal,library,async(r,s)=>{
+  updateRow(r,s.state,s.fault||s.state)
+  return s.fault
+ },updateRow)
+ return rows
+}
+test('Single article failures never suppress later papers, even before the first match',async()=>{
+ const rows=await simulateBatch([['nature','manual'],['nature','verified'],['nature','manual'],['nature','waiting'],['nature','verified']])
+ assert.deepEqual(rows.map(r=>r.state),['manual','verified','manual','waiting','verified'])
+})
+test('Only consecutive identical faults on one provider pause it, with both row IDs',async()=>{
+ const fail=['sage','manual','readback'],ok=['sage','verified']
+ const rows=await simulateBatch([fail,ok,fail,['sage','manual','write'],fail,['sage','manual'],fail,
+  ['nature','verified'],fail,ok,['nature','verified']])
+ assert.equal(rows[7].state,'verified')
+ assert.equal(rows[8].state,'manual')
+ assert.equal(rows[9].state,'waiting')
+ assert.match(rows[9].note,/P7 和 P9.*readback/)
+ assert.equal(rows[10].state,'verified')
+ assert.equal((await simulateBatch([ok]))[0].state,'verified')
+})
+test('Authentication and missing permissions block only the affected provider, a single exception does not',async()=>{
+ const rows=await simulateBatch([['a','verify'],['b','manual','permission'],['c','throw'],['c','verified'],['a','verified'],['b','verified']])
+ assert.equal(rows[3].state,'verified')
+ assert.match(rows[4].note,/P1 需要登录/)
+ assert.match(rows[5].note,/P2 需检查下载授权/)
+})
+test('A previous provider is not carried over when Alma needs verification',async()=>{
+ const rows=[{id:'P1',doi,provider:'nature'},{id:'P2',doi:doi+'2'}]
+ const lib={pages:new Map(),async run(r,s,attempt){
+  if(r.id==='P1')return updateRow(r,'verify','Alma')
+  updateRow(r,attempt.paused.has('nature')?'waiting':'verified','')
+ }}
+ await runBatch(rows,AbortSignal.timeout(1500),lib,null,updateRow)
+ assert.equal(rows[1].state,'verified')
+})
+test('Reusing an existing tab respects a pause and the next batch can continue',async()=>{
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4})}}
+ const lib=new Library(4,updateRow,io)
+ lib.pages.set(doi,{tab:5,db:'nature'})
+ let calls=0
+ lib.exec=async()=>{calls++;return [{host:'www.nature.com'},{},{wrong:true}]}
+ const r={doi,title}
+ const signal=AbortSignal.timeout(1500)
+ await lib.run(r,signal,{paused:new Map([['nature','P1 登录']])})
+ assert.equal(r.note,'P1 登录')
+ assert.equal(calls,0)
+ await lib.run(r,signal)
+ assert.equal(calls,1)
+ assert.match(r.note,/DOI/)
+})
+test('At the tab limit a previous article can be released without closing authentication',async()=>{
+ const closed=[]
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4}),create:async()=>({id:44,windowId:4}),remove:async id=>closed.push(id)}}
+ const lib=new Library(4,updateRow,io)
+ for(let i=0;i<14;i++)lib.pages.set('old'+i,{tab:i,db:'nature',releasable:i===8})
+ lib.exec=async()=>[[{name:'Nature'}],{}]
+ const r={doi:'10.1038/abc',title}
+ await lib.run(r,AbortSignal.timeout(1500),{paused:new Map([['nature','P3 登录']])})
+ assert.deepEqual(closed,[8,44])
+ assert.equal(r.note,'P3 登录')
+ assert.equal(lib.pages.size,13)
+})

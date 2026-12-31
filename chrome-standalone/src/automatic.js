@@ -49,6 +49,10 @@ export class Automatic {
   this.pick.onclick=change(async()=>{
    const browser=this.config.mode==='browser'
    const mode=this.target?readWrite:'read'
+   if(this.target&&this.config.inbox&&!this.readable){
+    if(await this.config.inbox.requestPermission({mode})==='granted')return
+    return notify('暂存目录未获授权。可切换到 TLD 模式更换核验目录。')
+   }
    const h=await window.showDirectoryPicker({id:browser?'tld-browser':'tld-inbox',mode,startIn:'downloads'})
    if(!browser&&h.name!=='TLD')return notify('请选择 Chrome 下载目录中的 TLD 子文件夹。')
    if(!await permitted(h,mode))return notify('文件夹授权未完成。')
@@ -76,7 +80,7 @@ export class Automatic {
   this.off.hidden=!allowed
   this.folderInfo.hidden=!allowed||!config
   this.mode.value=mode||'browser'
-  this.choose.hidden=!target
+  this.choose.textContent=target?'更改文件夹':'选择文件夹'
   this.renew.hidden=!target||!!writable
   this.pick.hidden=!allowed||!config
   this.pick.textContent=target?(readable?'更换暂存目录':'授权暂存目录 TLD'):readable?'更换核验目录':mode==='browser'?'授权读取下载目录':'授权读取 TLD'
@@ -97,36 +101,36 @@ export class Automatic {
  async capture(job,open,signal,bytes){
   signal.throwIfAborted()
   const {target,folder,config}=this
-  if(!config||!this.allowed)return {message:'请检查下载设置和权限。'}
+  if(!config||!this.allowed)return {fault:'permission',message:'请检查下载设置和权限。'}
   const name=destination(job)
   if(target){
    if(!await permitted(target,readWrite)){
     await this.refresh()
-    return {message:'请重新授权自定义下载位置。'}
+    return {fault:'permission',message:'请重新授权自定义下载位置。'}
    }
    if(bytes)return this.write(target,job,bytes,signal)
    if(folder?.name!=='TLD'||!await permitted(folder,readWrite)){
     await this.refresh()
-    return {message:'此平台需先授权 Chrome 下载目录下的 TLD 暂存文件夹，再点击继续。'}
+    return {fault:'permission',message:'此平台需先授权 Chrome 下载目录下的 TLD 暂存文件夹，再点击继续。'}
    }
    try{await requireVacant(folder,name)}
-   catch{return {message:'请检查 TLD 暂存目录是否可用，未覆盖已有文件。'}}
+   catch{return {fault:'staging',message:'请检查 TLD 暂存目录是否可用，未覆盖已有文件。'}}
   }
   const r=await watchDownload(job,open,{signal,bytes,name,subfolder:config.mode!=='browser'})
   signal.throwIfAborted()
   if(r.status==='complete'){
-   if(!folder)return {message:'Chrome 已完成下载。请授权读取下载位置或选择文件核验。'}
+   if(!folder)return {fault:'permission',message:'Chrome 已完成下载。请授权读取下载位置或选择文件核验。'}
    let saved
    try{saved=await loadNewPDF(folder,r.name)}
    catch{
     signal.throwIfAborted()
     await this.refresh()
-    return {message:'未读到本次 PDF。请检查 Chrome 实际下载位置和目录授权，或选择文件核验。'}
+    return {fault:'readback',message:'未读到本次 PDF。请检查 Chrome 实际下载位置和目录授权，或选择文件核验。'}
    }
    signal.throwIfAborted()
    if(!target||await target.isSameEntry(folder))return {bytes:saved,path:r.path}
    const copy=await this.write(target,job,saved,signal)
-   if(!copy.bytes)return {message:copy.message+' 原文件保留在 '+r.path}
+   if(!copy.bytes)return {fault:copy.fault,message:copy.message+' 原文件保留在 '+r.path}
    // Clean up only this run's generated staging file after verifying the copy.
    try{await cleanStaging(folder,r.name,saved,signal)}catch{
     signal.throwIfAborted()
@@ -139,14 +143,14 @@ export class Automatic {
    not_started:'Chrome 未能开始保存，请检查下载设置。',incomplete:'尚未确认保存完成，请检查下载进度。',
    no_file:'未检测到匹配文件。请检查出版商验证页或预览页。',unavailable:'未取得下载权限，请在原页保存文件。'
   }
-  return {message:reason[r.status]||'请检查浏览器下载状态。'}
+  return {fault:r.status==='no_link'?undefined:r.status,message:reason[r.status]||'请检查浏览器下载状态。'}
  }
  async write(target,job,bytes,signal){
   try{return await writePDF(target,job,bytes,signal)}
   catch{
    signal.throwIfAborted()
    await this.refresh()
-   return {message:'未能写入并核对自定义文件夹中的 PDF，请检查空间和读写权限。'}
+   return {fault:'write',message:'未能写入并核对自定义文件夹中的 PDF，请检查空间和读写权限。'}
   }
  }
 }

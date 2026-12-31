@@ -106,7 +106,7 @@ export class Library {
   if(!safePaper(link,p.db,c.host,row,info.pii))return false
   return !!await this.exec(row,'link',{link})
  }
- async capture(row,p,c,info,e,signal){
+ async capture(row,p,c,info,e,signal,attempt){
   const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title}
   let open=()=>this.exec(row,'startPDF',job)
   if(nativeSites.has(p.db)){
@@ -119,12 +119,27 @@ export class Library {
   this.report(row,'busy','正在等待 Chrome 保存 PDF，若出现验证请在文献窗口完成')
   const res=await this.automatic.capture(job,open,signal)
   if(res.bytes)return {saved:res.bytes,path:res.path,warning:res.warning,excerpt:e.natureExcerpt}
+  attempt.fault=res.fault
   return this.report(row,'manual',res.message)
  }
- async run(row,signal,paused=new Set(),localHighlight=false){
-  const report=(state,note)=>this.report(row,state,note)
+ async run(row,signal,attempt={},localHighlight=false){
+  const {paused=new Map()}=attempt
+  const report=(state,note,fault)=>{
+   attempt.fault=fault
+   this.report(row,state,note)
+  }
   let p=await this.owned(row.doi)
+  if(p?.db){
+   if(paused.has(p.db))return report('waiting',paused.get(p.db))
+   attempt.provider=row.provider=p.db
+  }
+  if(p)p.releasable=false
   if(!p){
+   // Reclaim one old article only when needed. Keep verification pages open.
+   if(this.pages.size>=14){
+    const old=[...this.pages].find(([,page])=>page.releasable)
+    if(old)await this.release(old[0])
+   }
    if(this.pages.size>=14)return report('waiting','保留的任务页已满，请先处理已打开的文献')
    report('busy','查询清华馆藏')
    const t=await this.io.tabs.create({windowId:this.windowId,url:resolver(row.doi),active:false})
@@ -150,12 +165,12 @@ export class Library {
      if(choice&&paused.has(choice.db)){
       row.provider=choice.db
       await this.release(row.doi)
-      return report('waiting','同平台首篇尚未通过核验，本轮暂缓')
+      return report('waiting',paused.get(choice.db))
      }
      if(choice){
       signal.throwIfAborted()
       if(!await this.exec(row,'select',{index:choice.index,name:choice.name}))throw Error('馆藏链接已更新，请重新检查')
-      row.provider=p.db=choice.db
+      attempt.provider=row.provider=p.db=choice.db
       report('busy','确认文章与访问权限')
      }else if(Date.now()-start>15000){
       return report('waiting','未匹配到覆盖该年份的支持平台，请查看馆藏原页')
@@ -172,6 +187,14 @@ export class Library {
    missingAt=0
    const [c,info,e]=data
    if(!allowed(p.db,c.host,row.doi))return report('waiting','目标平台与馆藏不符，已暂停')
+   const actual=providerFor(c.host)
+   if(paused.has(actual)){
+    await this.release(row.doi)
+    row.provider=actual
+    attempt.provider=null
+    return report('waiting',paused.get(actual))
+   }
+   attempt.provider=row.provider=p.db=actual
    if(e.challenge||blocked(c)){
     if(!shown){await this.focus(row.doi);shown=true}
     challengeAt ||= Date.now()
@@ -191,7 +214,6 @@ export class Library {
     if(Date.now()-withoutArticle>12000)return report('waiting','尚未匹配到该文献，请查看原页')
     await delay(700);continue
    }
-   row.provider=p.db=providerFor(c.host)
    if(!row.title)row.title=clean(await this.exec(row,'title'))
    if(!row.title)return report('waiting','请补充题名后再核验')
    if(!row.author&&e.author)row.author=e.author
@@ -204,11 +226,11 @@ export class Library {
      if(!shown){await this.focus(row.doi);shown=true}
      withoutArticle ||= Date.now()
      if(!e.login&&Date.now()-withoutArticle<6000){await delay(750);continue}
-     return report('verify','请在原页确认机构全文权限，再点「继续」')
+     return report(e.login?'verify':'manual',e.login?'请在原页确认机构全文权限，再点「继续」':'未找到本篇可用的全文入口，请查看原页')
     }
-    if(this.automatic?.allowed)return this.capture(row,p,c,info,e,signal)
-    if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」')
-    return report('manual','请从原页打开 PDF，保存后选「核验文件」')
+    if(this.automatic?.allowed)return this.capture(row,p,c,info,e,signal,attempt)
+    if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」','manual_save')
+    return report('manual','请从原页打开 PDF，保存后选「核验文件」','manual_save')
    }
    if(p.db==='nature'&&(!e.nature||!e.loaded||(/^10\.1038\/d41586-/i.test(row.doi)&&!e.natureExcerpt))){
     natureAt ||= Date.now()
@@ -233,7 +255,7 @@ export class Library {
      withoutArticle ||= Date.now()
      if(Date.now()-withoutArticle<6000){await delay(600);continue}
     }
-    return this.capture(row,p,c,info,e,signal)
+    return this.capture(row,p,c,info,e,signal,attempt)
    }
    report('busy','正在读取正文 PDF')
    const bytes=await this.collect(row,signal)
@@ -243,8 +265,8 @@ export class Library {
     return report('verify','出版商返回网页或访问限制，请在原页确认全文权限后继续')
    }
    if(bytes)return {bytes,excerpt:e.natureExcerpt}
-   return report('manual','未取得完整 PDF，请检查原页的全文入口')
+   return report('manual','未取得完整 PDF，请检查原页的全文入口','incomplete_pdf')
   }
-  report('waiting','页面超时，已保留原页')
+  report('waiting','页面超时，请检查原页','timeout')
  }
 }

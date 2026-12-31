@@ -21,9 +21,9 @@ export async function receipt(row,source,automatic,signal,progress=()=>{}){
    progress('正在保存 PDF 并读回核验')
    const res=await automatic.capture({db:row.provider,doi:row.doi,pii:row.pii},null,signal,bytes)
    signal.throwIfAborted()
-   if(!res.bytes)return review(res.message)
+   if(!res.bytes)return {...review(res.message),fault:res.fault}
    if(res.bytes.length!==bytes.length||await digest(res.bytes)!==proof.sha256)
-    return review('保存的 PDF 与收到的文件不一致，请检查下载位置中的文件')
+    return {...review('保存的 PDF 与收到的文件不一致，请检查下载位置中的文件'),fault:'copy_mismatch'}
    signal.throwIfAborted()
    path=res.path
   }else{

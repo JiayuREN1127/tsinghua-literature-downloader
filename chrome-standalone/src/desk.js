@@ -1,3 +1,4 @@
+import {runBatch} from './batch.js'
 import {readInput} from './records.js'
 import {Automatic} from './automatic.js'
 import {Library} from './library.js'
@@ -159,6 +160,7 @@ async function verify(r,source,signal){
  if(result.saved_file)r.saved_file=result.saved_file
  update(r,result.state,result.note)
  if(result.state==='verified'&&!source.local)await library.release(r.doi)
+ return result.fault
 }
 async function verifyFile(r,file,online=false){
  if(!file||running||!rows.includes(r)||r.state==='verified')return
@@ -167,7 +169,7 @@ async function verifyFile(r,file,online=false){
  running=true;controller=new AbortController();render()
  const {signal}=controller
  try{
-  const evidence=online?await library.run(r,signal,new Set(),true):null
+  const evidence=online?await library.run(r,signal,{},true):null
   signal.throwIfAborted()
   if(online&&!evidence?.excerpt)return
   await verify(r,{bytes:new Uint8Array(await file.arrayBuffer()),local:true,excerpt:evidence?.excerpt},signal)
@@ -191,22 +193,9 @@ async function start(batch){
  if(running||!canStart())return
  running=true;controller=new AbortController()
  const {signal}=controller
- const paused=new Set()
  render()
  try{
-  for(const row of batch){
-   if(signal.aborted)break
-   if(!canRun(row))continue
-   try{
-    const source=await library.run(row,signal,paused)
-    signal.throwIfAborted()
-    if(source)await verify(row,source,signal)
-    if(row.provider&&row.state!=='verified')paused.add(row.provider)
-   }catch{
-    update(row,'waiting',signal.aborted?'已暂停，原页保留':'未完成，请检查原页是否已关闭或移出')
-    if(row.provider)paused.add(row.provider)
-   }
-  }
+  await runBatch(batch,signal,library,verify,update)
  }finally{
   running=false;controller=null;persist();render()
   if(signal.aborted)message('任务已暂停。勾选文献后可以继续。')
