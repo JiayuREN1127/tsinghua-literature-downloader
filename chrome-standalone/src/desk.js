@@ -1,4 +1,5 @@
-import {runBatch,limit} from './batch.js'
+import {setupNaming} from './naming.js'
+import {createBatch,retryGroup,limit} from './batch.js'
 import {readInput} from './records.js'
 import {Automatic} from './automatic.js'
 import {Library} from './library.js'
@@ -20,7 +21,7 @@ for(const field of [tabLimit,downloadLimit]){
   catch{message('当前设置仅本次有效，未能保存到浏览器。')}
  }
 }
-let rows=[],page=0,running=false,controller,chosen,clock
+let rows=[],page=0,running=false,controller,chosen,clock,session
 function message(text){
  $('message').textContent=text
  clearTimeout(clock)
@@ -44,27 +45,33 @@ function button(title,action,disabled=false){
 function filtered(){
  const state=$('filter').value
  const words=$('search').value.toLowerCase().trim().split(/[,，\s]+/).filter(Boolean)
- return rows.filter(r=>(!state||state===r.state)&&(!words.length||words.some(w=>[r.id,r.title,r.doi,r.journal].join(' ').toLowerCase().includes(w))))
+ return rows.filter(r=>(!state||state===(session?.pending.has(r)?'queued':session?.active.has(r)?'busy':r.state))&&(!words.length||words.some(w=>[r.id,r.title,r.doi,r.journal].join(' ').toLowerCase().includes(w))))
 }
-const canRun=r=>r.state!=='verified'&&!!r.doi
+const occupied=r=>session?.active.has(r)||session?.pending.has(r)
+const canRun=r=>r.state!=='verified'&&!!r.doi&&!occupied(r)
+const locked=()=>running&&(!session||controller.signal.aborted)
+function retries(r){
+ return retryGroup(r,$('retryScope').value==='filtered'?filtered():rows).filter(x=>x===r||!session?.seen.has(x))
+}
 function toolbar(visible){
  automatic.setBusy(running)
- tabLimit.disabled=downloadLimit.disabled=running
+ tabLimit.disabled=downloadLimit.disabled=$('editNaming').disabled=running
  const selected=rows.filter(r=>r.checked&&canRun(r)).length
  const selectable=visible.filter(canRun)
  const n=selectable.filter(r=>r.checked).length
  $('selectAll').checked=n>0&&n===selectable.length
  $('selectAll').indeterminate=n>0&&n<selectable.length
- $('selectAll').disabled=running||!selectable.length
- $('start').textContent='下载所选 ('+selected+')'
- $('start').disabled=!selected||running
- $('start').hidden=running
+ $('selectAll').disabled=locked()||!selectable.length
+ $('retryOptions').hidden=!rows.some(r=>r.state==='waiting'&&r.doi)
+ $('start').textContent=(running?'追加所选':'下载所选')+' ('+selected+')'
+ $('start').disabled=!selected||locked()
+ $('start').hidden=running&&!session
  $('stop').hidden=!running
  $('stop').disabled=!controller||controller.signal.aborted
  $('clear').disabled=running
- $('reset').disabled=running||selected===0
- const count=s=>rows.filter(r=>r.state===s).length
- $('summary').textContent='共 '+rows.length+' 篇　进行中 '+count('busy')+'　已核验 '+count('verified')+'　需登录或验证 '+count('verify')+'　待核验文件 '+count('manual')+'　需检查 '+count('waiting')
+ $('reset').disabled=locked()||selected===0
+ const count=s=>rows.filter(r=>!occupied(r)&&r.state===s).length
+ $('summary').textContent='共 '+rows.length+' 篇　排队中 '+(session?.pending.size||0)+'　进行中 '+(session?.active.size??count('busy'))+'　已核验 '+count('verified')+'　需登录或验证 '+count('verify')+'　待核验文件 '+count('manual')+'　需检查 '+count('waiting')
 }
 function render(){
  $('entry').hidden=rows.length>0
@@ -82,20 +89,29 @@ function render(){
   const row=node('div','row')
   const lab=node('label','check id')
   const cb=node('input','');cb.type='checkbox';cb.checked=!!r.checked&&canRun(r)
-  cb.disabled=running||!canRun(r)
+  cb.disabled=locked()||!canRun(r)
   cb.onchange=()=>{r.checked=cb.checked;toolbar(list);persist()}
   lab.append(cb,document.createTextNode(r.id))
   const item=node('div','info')
   item.append(node('div','name',r.title||r.doi||'缺少题名'),node('div','sub',[r.journal,r.year,r.doi,r.provider].filter(Boolean).join(' · ')))
   const status=node('div','status')
-  status.append(node('span','state '+r.state,stateNames[r.state]),node('div','sub',r.note))
+  const queued=session?.pending.has(r),active=session?.active.has(r)
+  const label=queued?'排队中':active?'进行中':stateNames[r.state]
+  status.append(node('span','state '+(queued||active?'busy':r.state),label),node('div','sub',r.note))
   if(r.saved_file)status.append(node('div','sub saved',r.saved_file))
   const actions=node('div','actions')
   if(library.pages.has(r.doi))actions.append(button('原页',async()=>{
    if(!await library.focus(r.doi)){message('原页已关闭或已移出窗口。');render()}
   }))
   if(r.state!=='verified'){
-   if(r.doi)actions.append(button(r.state==='pending'?'下载':'继续',()=>start([r]),running))
+   if(queued)actions.append(button('排到最前',()=>{session?.prioritize(r);message(r.id+' 将在有空闲名额时优先开始。')},locked()))
+   if(r.doi&&!occupied(r)){
+    if(r.state==='waiting'){
+     const group=retries(r)
+     if(group.length>1)actions.append(button('继续 ('+group.length+' 篇)',()=>start(group,true),locked()))
+     actions.append(button(group.length>1?'仅重试本篇':'重试本篇',()=>start([r]),locked()))
+    }else actions.append(button(r.state==='pending'?'下载':'继续',()=>start([r]),locked()))
+   }
    if(!r.doi||!r.title)actions.append(button('补题录',()=>edit(r),running))
    if(r.doi&&r.title){
     actions.append(button('核验文件',()=>{chosen={row:r};$('pdf').click()},running))
@@ -126,6 +142,9 @@ function update(r,state,note){
 const self=await chrome.tabs.getCurrent()
 const automatic=new Automatic($('automatic'),message)
 const library=new Library(self.windowId,update,chrome,automatic)
+setupNaming(document,automatic,()=>filtered()[0]||rows[0]||{
+ id:'P001',author:'张明',year:2026,title:'团队学习与运动表现',journal:'体育科学',doi:'10.1000/example',provider:'wiley'
+},message)
 function load(text,ext=''){
  if(rows.length||running)return
  try{
@@ -197,19 +216,27 @@ function canStart(){
  }
  return true
 }
-async function start(batch){
- if(running||!batch.length)return
- await automatic.initial
- const here=await chrome.tabs.getCurrent()
- if(here.windowId!==library.windowId)return message('文献窗口已改变，请刷新本页后再试。')
- if(running||!canStart())return
+async function start(batch,follow=false){
+ if(!batch.length||locked())return
+ if(!session){
+  await automatic.initial
+  const here=await chrome.tabs.getCurrent()
+  if(here.windowId!==library.windowId)return message('文献窗口已改变，请刷新本页后再试。')
+  if(locked()||!canStart())return
+ }
+ if(session){
+  const n=session.add(batch,{follow,single:follow||batch.length===1})
+  message(n?'已追加 '+n+' 篇。':'这些文献已在队列中或已完成。')
+  return
+ }
  running=true;controller=new AbortController()
  const {signal}=controller
- render()
+ session=createBatch(signal,library,verify,update,{tabs:tabLimit.value,downloads:downloadLimit.value,changed:render})
  try{
-  await runBatch(batch,signal,library,verify,update,{tabs:tabLimit.value,downloads:downloadLimit.value})
+  session.add(batch,{follow})
+  await session.done
  }finally{
-  running=false;controller=null;persist();render()
+  running=false;controller=null;session=null;persist();render()
   if(signal.aborted)message('任务已暂停。勾选文献后可以继续。')
  }
 }
@@ -218,14 +245,14 @@ $('selectFile').onclick=()=>$('listFile').click()
 $('listFile').onchange=e=>{readList(e.target.files[0]);e.target.value=''}
 $('pdf').onchange=e=>{verifyFile(chosen.row,e.target.files[0],chosen.online);e.target.value=''}
 drop($('selectFile'),readList)
-for(const id of ['filter','search'])$(id).oninput=()=>{page=0;render()}
+for(const id of ['filter','search','retryScope'])$(id).oninput=()=>{page=0;render()}
 $('selectAll').onchange=()=>{for(const r of filtered())r.checked=canRun(r)&&$('selectAll').checked;render();persist()}
 $('reset').onclick=()=>{for(const r of rows)r.checked=false;render();persist()}
 $('start').onclick=()=>start(rows.filter(r=>r.checked&&canRun(r)))
-$('stop').onclick=()=>{controller?.abort();$('stop').disabled=true}
+$('stop').onclick=()=>{controller?.abort();render()}
 $('prev').onclick=()=>{page--;render();window.scrollTo(0,0)}
 $('next').onclick=()=>{page++;render();window.scrollTo(0,0)}
-$('export').onclick=()=>save(new Blob([csvReport(rows)],{type:'text/csv;charset=utf-8'}),'TLD-'+new Date().toISOString().replace(/[^\d]/g,'').slice(0,14)+'.csv')
+$('export').onclick=()=>save(new Blob([csvReport(rows.map(r=>session?.pending.has(r)?{...r,state:'queued'}:r))],{type:'text/csv;charset=utf-8'}),'TLD-'+new Date().toISOString().replace(/[^\d]/g,'').slice(0,14)+'.csv')
 $('help').onclick=()=>{
  $('diagnostic').hidden=running||automatic.changing||!automatic.ready
  $('testResult').textContent='在当前下载位置保存一份单页测试 PDF，不联网，不修改清单。'

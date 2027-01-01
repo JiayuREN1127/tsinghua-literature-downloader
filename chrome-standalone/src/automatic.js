@@ -1,6 +1,7 @@
 import {downloadGrant,hasGrant,destination} from './saving.js'
 import {watchDownload} from './transfer.js'
-import {settings,permitted,loadNewPDF,writePDF,requireVacant,cleanStaging} from './locations.js'
+import {customName} from './naming.js'
+import {reserveName,settings,permitted,loadNewPDF,writePDF,requireVacant,cleanStaging} from './locations.js'
 
 const readWrite='readwrite'
 export class Automatic {
@@ -98,17 +99,31 @@ export class Automatic {
   this.busy=busy
   for(const el of this.controls)el.disabled=busy||!!this.changing
  }
- async capture(job,open,signal,bytes,checkGate){
+ async capture(job,open,signal,bytes,checkGate,row=job){
+  const preferred=customName(row,this.naming)
+  let lease
+  try{
+   if(preferred&&!this.target&&this.folder&&this.readable){
+    try{lease=await reserveName(this.folder,preferred,signal)}
+    catch{
+     signal.throwIfAborted()
+     return {fault:'naming',message:'无法确认文件名是否可用，请检查文件夹授权。'}
+    }
+   }
+   return await this.transfer(job,open,signal,bytes,checkGate,lease?.name||preferred)
+  }finally{lease?.release()}
+ }
+ async transfer(job,open,signal,bytes,checkGate,preferred){
   signal.throwIfAborted()
   const {target,folder,config}=this
   if(!config||!this.allowed)return {fault:'permission',message:'请检查下载设置和权限。'}
-  const name=destination(job)
+  const name=target||!preferred?destination(job):preferred
   if(target){
    if(!await permitted(target,readWrite)){
     await this.refresh()
     return {fault:'permission',message:'请重新授权自定义下载位置。'}
    }
-   if(bytes)return this.write(target,job,bytes,signal)
+   if(bytes)return this.write(target,job,bytes,signal,preferred)
    if(folder?.name!=='TLD'||!await permitted(folder,readWrite)){
     await this.refresh()
     return {fault:'permission',message:'此平台需先授权 Chrome 下载目录下的 TLD 暂存文件夹，再点击继续。'}
@@ -128,8 +143,8 @@ export class Automatic {
     return {fault:'readback',message:'未读到本次 PDF。请检查 Chrome 实际下载位置和目录授权，或选择文件核验。'}
    }
    signal.throwIfAborted()
-   if(!target||await target.isSameEntry(folder))return {bytes:saved,path:r.path}
-   const copy=await this.write(target,job,saved,signal)
+   if(!target||!preferred&&await target.isSameEntry(folder))return {bytes:saved,path:r.path}
+   const copy=await this.write(target,job,saved,signal,preferred)
    if(!copy.bytes)return {fault:copy.fault,message:copy.message+' 原文件保留在 '+r.path}
    // Clean up only this run's generated staging file after verifying the copy.
    try{await cleanStaging(folder,r.name,saved,signal)}catch{
@@ -139,14 +154,15 @@ export class Automatic {
    return copy
   }
   const reason={
+   renamed:'Chrome 更改了文件名，请选择本次下载的文件核验。',
    no_link:'未找到匹配的 PDF 链接，请检查原页。',interrupted:'Chrome 下载中断，请检查下载记录。',
    not_started:'Chrome 未能开始保存，请检查下载设置。',incomplete:'尚未确认保存完成，请检查下载进度。',
    no_file:'未检测到匹配文件。请检查出版商验证页或预览页。',unavailable:'未取得下载权限，请在原页保存文件。'
   }
   return {fault:r.status==='no_link'?undefined:r.status,message:reason[r.status]||'请检查浏览器下载状态。'}
  }
- async write(target,job,bytes,signal){
-  try{return await writePDF(target,job,bytes,signal)}
+ async write(target,job,bytes,signal,preferred){
+  try{return await writePDF(target,job,bytes,signal,preferred)}
   catch{
    signal.throwIfAborted()
    await this.refresh()

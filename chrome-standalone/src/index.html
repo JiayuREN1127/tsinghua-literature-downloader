@@ -17,6 +17,7 @@
   <div class="location"><strong>PDF 下载位置</strong><span id="saveLocation">浏览器默认下载目录</span>
    <p id="autoState" aria-live="polite">检查自动下载设置…</p></div>
   <div class="actions">
+   <button id="editNaming">文件命名</button>
    <button id="grant" hidden>启用自动下载</button>
    <div class="actions" id="folderInfo" hidden>
     <select id="locationMode" aria-label="PDF 下载位置">
@@ -56,8 +57,12 @@
   <div class="actions"><button id="clear">新建清单</button><button id="export">导出记录</button><button id="start" class="primary">下载所选</button><button id="stop" hidden>暂停任务</button></div></div>
   <div class="tools">
    <div class="actions"><label class="check"><input type="checkbox" id="selectAll">全选筛选结果</label><button id="reset" class="quiet">取消勾选</button></div>
-   <div class="actions"><select id="filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="pending">未开始</option><option value="busy">进行中</option><option value="verify">需登录或验证</option><option value="manual">待核验文件</option><option value="waiting">需检查</option><option value="verified">已核验</option></select>
+   <div class="actions"><select id="filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="pending">未开始</option><option value="queued">排队中</option><option value="busy">进行中</option><option value="verify">需登录或验证</option><option value="manual">待核验文件</option><option value="waiting">需检查</option><option value="verified">已核验</option></select>
     <input type="search" id="search" aria-label="搜索清单" placeholder="题名、DOI 或编号"></div>
+  </div>
+  <div class="actions" id="retryOptions">
+   <label>继续重试范围 <select id="retryScope"><option value="all">全清单中的需检查文献</option><option value="filtered">当前筛选中的需检查文献</option></select></label>
+   <span class="minor">点「继续」从本篇开始，每篇只自动重试一次。也可单独重试，运行中可追加。</span>
   </div>
   <div class="table"><div class="row cap" aria-hidden="true"><span>编号</span><span>文献与来源</span><span>当前状态</span><span>操作</span></div><div id="rows"></div></div>
   <div class="bar bottom"><span id="range"></span><div class="actions"><button id="prev">上一页</button><button id="next">下一页</button></div></div>
@@ -67,9 +72,22 @@
 </main>
 <input id="listFile" type="file" hidden accept=".csv,.tsv,.txt,.bib,.ris,.json">
 <input id="pdf" type="file" hidden accept="application/pdf,.pdf">
+<dialog id="naming" aria-labelledby="namingTitle">
+ <h2 id="namingTitle">文件命名</h2>
+ <p>勾选要保留的字段，按从上到下的顺序生成 PDF 文件名。</p>
+ <div id="nameFields"></div>
+ <label>字段分隔符 <select id="separator">
+  <option value=" - ">短横线</option><option value="_">下划线</option><option value=" ">空格</option><option value=" · ">间隔号</option>
+ </select></label>
+ <div class="example">文件名预览<output id="namePreview" aria-live="polite"></output></div>
+ <p class="minor">缺失字段自动跳过。所选字段全为空时使用 DOI 或编号。同名文件加序号，仅影响之后的下载。</p>
+ <div class="actions"><button id="resetNaming" class="quiet">恢复默认命名</button><button id="cancelNaming">取消</button><button class="primary" id="saveNaming">保存设置</button></div>
+</dialog>
 <dialog id="guide"><h2>在 Chrome 里下载文献</h2><ol>
 <li>在日常使用的个人资料登录清华馆藏。导入清单后，勾选文献并点击「下载所选」。</li>
-<li>自动任务标签页和并发下载默认各 5 篇，可在任务开始前分别设置。下载数受任务标签页数量限制。需登录或验证的页面会保留，队列继续处理其他文献。点「原页」完成验证，本轮结束后点「继续」。同一平台连续 3 篇需要登录或验证时，本轮暂缓该平台。</li>
+<li>自动任务标签页和并发下载默认各 5 篇，可在任务开始前分别设置。下载数受任务标签页数量限制。需登录或验证的页面会保留，队列继续处理其他文献。点「原页」完成验证，回到清单点「继续」。同一平台连续 3 篇需要登录或验证时，本轮暂缓该平台。</li>
+<li>「需检查」行的「继续」会先提交本篇，再按所选范围追加其他可重试文献。使用「仅重试本篇」可单独提交。排队时可点「排到最前」，有空闲名额就开始。</li>
+<li>「文件命名」可选字段并调整顺序。更改只影响新下载的文件，恢复默认命名后，自动下载使用 TLD 编号。</li>
 <li>自动模式适用于 Wiley、ScienceDirect、Nature、PNAS、SpringerLink、Taylor &amp; Francis、Oxford Academic、JSTOR、EBSCO、ProQuest 和 SAGE 易阅通。各平台需要有效的全文权限。</li>
 <li>点击「启用自动下载」。默认跟随 Chrome 下载位置，授权读取同一目录后可自动核验。也可选择下载目录里的 TLD 子文件夹。</li>
 <li>选择「自定义文件夹」并授权读写，即可把 PDF 存到所选位置。出版商原生下载另需授权下载目录中的 TLD 文件夹暂存。插件核对转存结果后仅清理本次暂存文件。切换位置不移动旧文件。</li>

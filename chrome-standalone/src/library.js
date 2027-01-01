@@ -186,7 +186,7 @@ export class Library {
    res=await this.automatic.capture(job,()=>{
     stop=this.watchPDF(p)
     return open()
-   },signal,undefined,()=>this.gated(row,p,job,signal))
+   },signal,undefined,()=>this.gated(row,p,job,signal),row)
    if(res.bytes&&res.path&&!res.fault)await this.closePDF(row,p,job,c.host,signal)
    if(res.fault==='verify'||res.fault==='no_file'&&await this.gated(row,p,job,signal)){
     return this.report(row,'verify',p.db==='wiley'?'请在 Wiley PDF 页完成登录或验证，再点「继续」':gate)

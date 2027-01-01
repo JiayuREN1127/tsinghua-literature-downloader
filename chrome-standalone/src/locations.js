@@ -35,8 +35,32 @@ export async function permitted(handle,mode='read'){
  catch{return false}
 }
 
+// Reserve a single generated name before transfer. Never enumerate the directory.
+const reserved=new WeakMap()
+export async function reserveName(folder,base,signal){
+ if(!base||!base.endsWith('.pdf')||/^[. ]|[\\/:*?"<>|\u0000-\u001f]/u.test(base))throw Error('invalid_target')
+ if(!reserved.has(folder))reserved.set(folder,new Set())
+ const names=reserved.get(folder)
+ for(let i=1;i<=10000;i++){
+  signal.throwIfAborted()
+  const name=i===1?base:base.slice(0,-4)+' ('+i+').pdf'
+  const key=name.normalize('NFC').toLowerCase()
+  if(names.has(key))continue
+  names.add(key)
+  const release=()=>names.delete(key)
+  try{
+   await requireVacant(folder,name)
+   return {name,release}
+  }catch(error){
+   release()
+   if(error.message!=='name_taken')throw error
+  }
+ }
+ throw Error('name_taken')
+}
+
 export async function loadNewPDF(folder,name){
- if(!/^TLD-[A-Za-z0-9_.-]{1,74}-[a-f0-9]{8}-[a-f0-9]{3}\.pdf$/.test(name))throw Error('invalid_target')
+ if(!reserved.get(folder)?.has(name.normalize('NFC').toLowerCase())&&!/^TLD-[A-Za-z0-9_.-]{1,74}-[a-f0-9]{8}-[a-f0-9]{3}\.pdf$/.test(name))throw Error('invalid_target')
  if(!await permitted(folder))throw Error('no_access')
  const handle=await folder.getFileHandle(name,{create:false})
  const file=await handle.getFile()
@@ -53,10 +77,14 @@ export async function requireVacant(folder,name){
   throw Error('name_taken')
  }catch(e){if(e.name!=='NotFoundError')throw e}
 }
-export async function writePDF(folder,job,bytes,signal){
+export async function writePDF(folder,job,bytes,signal,preferred){
  signal.throwIfAborted()
  if(!await permitted(folder,'readwrite'))throw Error('no_access')
- const name=destination(job)
+ const lease=preferred?await reserveName(folder,preferred,signal):null
+ try{return await writeNewFile(folder,lease?.name||destination(job),bytes,signal)}
+ finally{lease?.release()}
+}
+async function writeNewFile(folder,name,bytes,signal){
  await requireVacant(folder,name)
  signal.throwIfAborted()
  const file=await folder.getFileHandle(name,{create:true})

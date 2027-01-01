@@ -58,3 +58,15 @@ dialog::backdrop{background:#191a3333}dialog ol{padding-left:20px}dialog li{marg
 #diagnostic button{flex:none}
 #testResult{margin:0;font-size:13px;overflow-wrap:anywhere}
 @media(max-width:540px){#diagnostic{align-items:flex-start;flex-direction:column}}
+
+#retryOptions{margin-bottom:14px}
+#retryOptions label,#retryOptions select,#naming select{font-size:13px}
+#retryOptions select{padding:4px 8px}
+#naming{max-height:90vh;overflow:auto}
+#nameFields{margin:12px 0 16px}
+#nameFields>div{display:flex;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+#nameFields label{display:flex;gap:10px;align-items:center;flex:1}
+#nameFields button{font-size:13px;min-height:28px;padding:2px 9px}
+#naming .example{margin-top:14px;padding:10px 14px;background:var(--tint);border-radius:8px;color:var(--purple);font-size:13px}
+#namePreview{display:block;overflow-wrap:anywhere;font-size:14px;font-weight:550}
+#resetNaming{margin-right:auto}

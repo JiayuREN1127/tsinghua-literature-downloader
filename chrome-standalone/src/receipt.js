@@ -1,3 +1,4 @@
+import {customName} from './naming.js'
 import {checkPDF,digest,filename,save} from './files.js'
 
 // Direct responses are checked before saving. A byte-for-byte match with
@@ -19,7 +20,7 @@ export async function receipt(row,source,automatic,signal,progress=()=>{}){
  if(!local&&!saved){
   if(automatic.allowed){
    progress('正在保存 PDF 并读回核验')
-   const res=await automatic.capture({db:row.provider,doi:row.doi,pii:row.pii},null,signal,bytes)
+   const res=await automatic.capture({db:row.provider,doi:row.doi,pii:row.pii},null,signal,bytes,undefined,row)
    signal.throwIfAborted()
    if(!res.bytes)return {...review(res.message),fault:res.fault}
    if(res.bytes.length!==bytes.length||await digest(res.bytes)!==proof.sha256)
@@ -27,7 +28,7 @@ export async function receipt(row,source,automatic,signal,progress=()=>{}){
    signal.throwIfAborted()
    path=res.path
   }else{
-   save(new Blob([bytes],{type:'application/pdf'}),(proof.identity?'':'待核验 ')+filename(row))
+   save(new Blob([bytes],{type:'application/pdf'}),(proof.identity?'':'待核验 ')+(customName(row,automatic.naming)||filename(row)))
   }
  }
  if(!proof.identity){

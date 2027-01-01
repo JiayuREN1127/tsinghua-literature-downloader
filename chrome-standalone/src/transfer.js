@@ -34,7 +34,7 @@ export async function watchDownload(job,open,{bytes,signal,name=destination(job)
  if(!api?.onChanged||!(bytes?api.download:api.onDeterminingFilename))return {status:'unavailable'}
  const output={filename:subfolder?'TLD/'+name:name,conflictAction:'uniquify'}
  const start=Date.now()
- let id=null,url='',done=false,resolve,timer,unregister,poll
+ let id=null,url='',done=false,resolve,timer,unregister,poll,renamed=false
  const result=new Promise(r=>{resolve=r})
  // A very small PDF may finish before the download promise delivers its ID.
  // Keep only transient terminal statuses, never paths, URLs or history.
@@ -42,6 +42,7 @@ export async function watchDownload(job,open,{bytes,signal,name=destination(job)
  function finish(status){
   if(done)return
   done=true
+  if(status==='complete'&&renamed)status='renamed'
   resolve(status==='complete'?{status,name,path:output.filename}:{status})
  }
  const stop=()=>finish('stopped')
@@ -54,6 +55,11 @@ export async function watchDownload(job,open,{bytes,signal,name=destination(job)
  }
  function changed(delta){
   if(done||delta.id!==id&&(!bytes||id!==null))return
+  // Never read an older file under the requested name after a rename.
+  if(delta.id===id&&/\.pdf$/i.test(delta.filename?.current||'')){
+   const actual=delta.filename.current.split(/[\\/]/).at(-1)
+   renamed=actual.normalize('NFC')!==name.normalize('NFC')
+  }
   const state=delta.state?.current
   const status=delta.error?.current||state==='interrupted'?'interrupted':state==='complete'?'complete':null
   if(!status)return

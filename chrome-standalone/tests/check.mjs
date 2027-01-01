@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.4.0'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.5.0'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1124,4 +1124,154 @@ test('Oxford clicks the live PDF action for this DOI and ignores neighbouring ar
  assert.equal(button.target,'_blank')
  button.href+='x'
  assert.equal(articleTarget({...job,expected}),false)
+})
+
+const {retryGroup,createBatch}=await load('batch.js')
+test('Continue starts with the clicked paper and only follows unsaved retryable rows',()=>{
+ const rows=['waiting','waiting','verify','manual','pending','verified','waiting','waiting'].map((state,i)=>({state,doi:doi+i}))
+ rows[6].doi=''
+ rows[7].saved_file='previous.pdf'
+ assert.deepEqual(retryGroup(rows[1],rows),[rows[1],rows[0]])
+ assert.deepEqual(retryGroup(rows[1],rows.slice(1)),[rows[1]])
+})
+test('A dynamic queue fills free slots, accepts priority, and never loops automatically',async()=>{
+ const rows=Array.from({length:6},(_,id)=>({doi:doi+id,id,state:'waiting'}))
+ const called=[],resolvers=new Map()
+ const lib={pages:new Map(),async run(row){
+  called.push(row.id)
+  await new Promise(resolve=>resolvers.set(row.id,resolve))
+  row.state='waiting'
+ }}
+ const q=createBatch(AbortSignal.timeout(2500),lib,null,updateRow,{tabs:2})
+ const release=async i=>{resolvers.get(i)();await new Promise(resolve=>setImmediate(resolve))}
+ assert.equal(q.add([rows[2]]),1)
+ assert.equal(q.add([rows[2],rows[0],rows[0]]),1)
+ assert.deepEqual(called,[2,0])
+ assert.equal(q.add([rows[1],rows[3],rows[4]]),3)
+ q.prioritize(rows[4])
+ await release(2)
+ assert.deepEqual(called,[2,0,4])
+ assert.equal(q.add([rows[5],rows[2],rows[3]],{follow:true}),1)
+ assert.equal(q.add([rows[2]]),1)
+ for(const i of [0,4,1,3,5,2])await release(i)
+ await q.done
+ assert.deepEqual(called,[2,0,4,1,3,5,2])
+ assert.equal(q.add([rows[0]]),0)
+})
+test('An explicit retry recovers a closed page, without touching a moved tab',async()=>{
+ const row={doi,title,state:'waiting'},created=[]
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async id=>({id,windowId:id===1?3:7}),
+  create:async opts=>{created.push(opts);return {id:2,windowId:7}},remove:async()=>assert.fail('moved tab')}}
+ const lib=new Library(7,updateRow,io)
+ lib.pages.set(doi,{tab:1,db:'wiley'})
+ lib.exec=async()=>[[],{noHoldings:true}]
+ await runBatch([row],AbortSignal.timeout(1200),lib,null,updateRow)
+ assert.equal(created.length,1)
+ assert.equal(created[0].windowId,7)
+ assert.equal(lib.pages.get(doi).tab,2)
+ assert.match(row.note,/覆盖该年份/)
+})
+test('Appending cannot bypass pause or exceed the download limit',async()=>{
+ const ctl=new AbortController(),started=[]
+ const lib={pages:new Map(),async run(row,s,a){
+  await a.beginTransfer()
+  started.push(row.id)
+  await new Promise(resolve=>s.addEventListener('abort',resolve,{once:true}))
+ }}
+ const q=createBatch(ctl.signal,lib,null,updateRow,{tabs:3,downloads:1})
+ const list=Array.from({length:6},(_,id)=>({id,doi:doi+id}))
+ q.add(list.slice(0,1))
+ q.add(list.slice(1))
+ await new Promise(resolve=>setImmediate(resolve))
+ ctl.abort()
+ assert.equal(q.add(list),0)
+ await q.done
+ assert.deepEqual(started,[0])
+ assert.equal(q.pending.size,0)
+})
+const {customName,preferences}=await load('naming.js')
+test('Naming preferences order fields, sanitize paths and keep short suffixes',()=>{
+ const row={id:'P001',author:'李明',year:2025,title:'A: test / study?',doi,journal:'J/1'}
+ assert.equal(customName(row,null),'')
+ assert.equal(customName(row,{order:['year','author','provider','doi'],separator:'_'}),'2025_李明_10.1000_demo.pdf')
+ assert.equal(customName(row,{order:['provider']}),'10.1000_demo.pdf')
+ assert.equal(customName(row,{order:['title']}),'A_ test _ study_.pdf')
+ assert.equal(customName({title:'CON'},{order:['title']}),'_CON.pdf')
+ assert.deepEqual(preferences({order:['id','id','__proto__','unknown'],separator:'../'}),{order:['id'],separator:' - '})
+ const long=customName({...row,title:'研究'.repeat(200)},{order:['title','journal','year']})
+ assert.ok(Buffer.byteLength(long)<230)
+ assert.ok(long.endsWith(' - J_1 - 2025.pdf'))
+})
+test('Parallel custom saves reserve names and preserve old and unrelated files',async()=>{
+ const target=memoryFolder('Papers')
+ const handler=configured(null,target)
+ handler.naming={order:['year','journal'],separator:'_'}
+ const row={...sample(doi),journal:'J',year:2020}
+ const signal=AbortSignal.timeout(2500)
+ target.entries.set('2020_J.pdf',new File(['old'],'2020_J.pdf'))
+ const files=await Promise.all([1,2,3].map(()=>handler.capture(row,null,signal,row.bytes)))
+ assert.deepEqual(files.map(f=>f.path).sort(),[2,3,4].map(i=>'Papers/2020_J ('+i+').pdf'))
+ assert.equal(await target.entries.get('2020_J.pdf').text(),'old')
+ await assert.rejects(loadNewPDF(target,'2020_J (2).pdf'),/invalid_target/)
+})
+test('Naming is applied to browser downloads and to the final copy after staging',async t=>{
+ const old=globalThis.chrome
+ t.after(()=>{globalThis.chrome=old})
+ const row={...sample(doi),id:'P009',year:2024}
+ const signal=AbortSignal.timeout(2000)
+ for(const mode of ['browser','tld','custom','same']){
+  const folder=memoryFolder(mode==='browser'?'Downloads':'TLD')
+  const target=mode==='custom'?memoryFolder('Papers'):mode==='same'?folder:null
+  const handler=configured(folder,target)
+  handler.readable=true
+  handler.config.mode=mode
+  handler.naming={order:['year','id'],separator:'_'}
+  const api={onChanged:event(),onDeterminingFilename:event()}
+  globalThis.chrome={downloads:api}
+  const open=()=>{
+   api.onDeterminingFilename.emit(item(),opt=>{
+    const name=opt.filename.split('/').at(-1)
+    if(target)assert.match(name,/^TLD-/)
+    folder.entries.set(name,new File([row.bytes],name))
+    api.onChanged.emit({id:3,state:{current:'complete'}})
+   })
+   return true
+  }
+  const res=await handler.capture(wiley,open,signal,undefined,undefined,row)
+  assert.equal(res.path,(mode==='browser'?'':(target||folder).name+'/')+'2024_P009.pdf')
+  assert.deepEqual([...(target||folder).entries.keys()],['2024_P009.pdf'])
+  if(mode==='custom')assert.equal(folder.entries.size,0)
+ }
+})
+test('One manual retry does not resume a paused site for other automatic jobs',async()=>{
+ const rows=Array.from({length:6},(_,i)=>({id:i,doi:doi+i}))
+ let unblock
+ const reached=new Promise(resolve=>{
+  rows[3].ready=resolve
+ })
+ const lib={pages:new Map(),async run(r,s,a){
+  if(r.id===3){r.ready();return new Promise(resolve=>{unblock=resolve})}
+  if(a.paused.has('wiley'))return updateRow(r,'waiting','held')
+  a.provider='wiley'
+  updateRow(r,r.id<3?'verify':'verified','')
+ }}
+ const q=createBatch(AbortSignal.timeout(1500),lib,null,updateRow,{tabs:1})
+ q.add(rows.slice(0,4))
+ await reached
+ q.add(rows.slice(4),{single:true,follow:true})
+ unblock()
+ await q.done
+ assert.equal(rows[4].state,'verified')
+ assert.equal(rows[5].note,'held')
+})
+test('Changed Chrome basename cannot cause a readback of the originally requested name',async()=>{
+ const api={onChanged:event(),onDeterminingFilename:event()}
+ const res=await watchDownload(wiley,()=>{
+  api.onDeterminingFilename.emit(item(),()=>{})
+  api.onChanged.emit({id:3,filename:{current:'/Downloads/Test (2).pdf'}})
+  api.onChanged.emit({id:3,state:{current:'complete'}})
+  return true
+ },{api,name:'Test.pdf',timeout:250})
+ assert.equal(res.status,'renamed')
+ assert.equal(res.path,undefined)
 })
