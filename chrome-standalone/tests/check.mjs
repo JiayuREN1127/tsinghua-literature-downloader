@@ -1275,3 +1275,11 @@ test('Changed Chrome basename cannot cause a readback of the originally requeste
  assert.equal(res.status,'renamed')
  assert.equal(res.path,undefined)
 })
+test('Continue defaults to the filtered rows and submits the clicked paper first',()=>{
+ const html=fs.readFileSync(path.join(dir,'index.html'),'utf8')
+ const scope=html.match(/<select id="retryScope">([\s\S]*?)<\/select>/)?.[1]
+ assert.match(scope,/^<option value="filtered" selected>/)
+ const rows=['P001','P002','P003','P004'].map(id=>({id,doi:doi+id,state:'waiting'}))
+ const filtered=rows.filter(r=>r.id==='P002'||r.id==='P004')
+ assert.deepEqual(retryGroup(rows[3],filtered).map(r=>r.id),['P004','P002'])
+})

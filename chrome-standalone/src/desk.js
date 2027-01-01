@@ -51,7 +51,7 @@ const occupied=r=>session?.active.has(r)||session?.pending.has(r)
 const canRun=r=>r.state!=='verified'&&!!r.doi&&!occupied(r)
 const locked=()=>running&&(!session||controller.signal.aborted)
 function retries(r){
- return retryGroup(r,$('retryScope').value==='filtered'?filtered():rows).filter(x=>x===r||!session?.seen.has(x))
+ return retryGroup(r,$('retryScope').value==='all'?rows:filtered()).filter(x=>x===r||!session?.seen.has(x))
 }
 function toolbar(visible){
  automatic.setBusy(running)

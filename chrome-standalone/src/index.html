@@ -61,7 +61,7 @@
     <input type="search" id="search" aria-label="搜索清单" placeholder="题名、DOI 或编号"></div>
   </div>
   <div class="actions" id="retryOptions">
-   <label>继续重试范围 <select id="retryScope"><option value="all">全清单中的需检查文献</option><option value="filtered">当前筛选中的需检查文献</option></select></label>
+   <label>继续重试范围 <select id="retryScope"><option value="filtered" selected>当前筛选中的需检查文献</option><option value="all">全清单中的需检查文献</option></select></label>
    <span class="minor">点「继续」从本篇开始，每篇只自动重试一次。也可单独重试，运行中可追加。</span>
   </div>
   <div class="table"><div class="row cap" aria-hidden="true"><span>编号</span><span>文献与来源</span><span>当前状态</span><span>操作</span></div><div id="rows"></div></div>
@@ -86,7 +86,7 @@
 <dialog id="guide"><h2>在 Chrome 里下载文献</h2><ol>
 <li>在日常使用的个人资料登录清华馆藏。导入清单后，勾选文献并点击「下载所选」。</li>
 <li>自动任务标签页和并发下载默认各 5 篇，可在任务开始前分别设置。下载数受任务标签页数量限制。需登录或验证的页面会保留，队列继续处理其他文献。点「原页」完成验证，回到清单点「继续」。同一平台连续 3 篇需要登录或验证时，本轮暂缓该平台。</li>
-<li>「需检查」行的「继续」会先提交本篇，再按所选范围追加其他可重试文献。使用「仅重试本篇」可单独提交。排队时可点「排到最前」，有空闲名额就开始。</li>
+<li>「需检查」行的「继续」会先提交本篇，默认只追加当前筛选结果中的其他可重试文献。使用「仅重试本篇」可单独提交。排队时可点「排到最前」，有空闲名额就开始。</li>
 <li>「文件命名」可选字段并调整顺序。更改只影响新下载的文件，恢复默认命名后，自动下载使用 TLD 编号。</li>
 <li>自动模式适用于 Wiley、ScienceDirect、Nature、PNAS、SpringerLink、Taylor &amp; Francis、Oxford Academic、JSTOR、EBSCO、ProQuest 和 SAGE 易阅通。各平台需要有效的全文权限。</li>
 <li>点击「启用自动下载」。默认跟随 Chrome 下载位置，授权读取同一目录后可自动核验。也可选择下载目录里的 TLD 子文件夹。</li>
