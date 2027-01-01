@@ -98,7 +98,7 @@ export class Automatic {
   this.busy=busy
   for(const el of this.controls)el.disabled=busy||!!this.changing
  }
- async capture(job,open,signal,bytes){
+ async capture(job,open,signal,bytes,checkGate){
   signal.throwIfAborted()
   const {target,folder,config}=this
   if(!config||!this.allowed)return {fault:'permission',message:'请检查下载设置和权限。'}
@@ -116,7 +116,7 @@ export class Automatic {
    try{await requireVacant(folder,name)}
    catch{return {fault:'staging',message:'请检查 TLD 暂存目录是否可用，未覆盖已有文件。'}}
   }
-  const r=await watchDownload(job,open,{signal,bytes,name,subfolder:config.mode!=='browser'})
+  const r=await watchDownload(job,open,{signal,bytes,checkGate,name,subfolder:config.mode!=='browser'})
   signal.throwIfAborted()
   if(r.status==='complete'){
    if(!folder)return {fault:'permission',message:'Chrome 已完成下载。请授权读取下载位置或选择文件核验。'}

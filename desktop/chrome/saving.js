@@ -95,7 +95,7 @@ export function startPublisher(job){
   if(parts.some(s=>!s||s==='.'||s==='..'))return false
   const a=document.createElement('a')
   a.href=location.origin+'/doi/pdfdirect/'+parts.map(encodeURIComponent).join('/')+'?download=true'
-  a.target='_blank';a.rel='noopener'
+  a.target=job.sameTab?'_self':'_blank';a.rel='noopener'
   document.body.append(a);a.click();a.remove()
   return true
  }
@@ -118,9 +118,9 @@ export function startPublisher(job){
   }catch{return false}
  })
  if(!a)return false
- if(a.target==='_blank'){a.click();return true}
+ if(!job.sameTab&&a.target==='_blank'){a.click();return true}
  const link=document.createElement('a')
- link.href=a.href;link.target='_blank';link.rel='noopener'
+ link.href=a.href;link.target=job.sameTab?'_self':'_blank';link.rel='noopener'
  document.body.append(link);link.click();link.remove()
  return true
 }

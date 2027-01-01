@@ -31,6 +31,13 @@
    <button id="disable" class="quiet" hidden>关闭自动下载</button>
   </div>
  </section>
+ <section class="bar" id="limits" aria-label="批量下载设置">
+  <div class="actions">
+   <label>自动任务标签页上限 <select id="tabLimit"></select></label>
+   <label>并发下载上限 <select id="downloadLimit"></select></label>
+  </div>
+  <span class="minor">需验证的页面保留，不占自动任务名额。需检查时继续下一篇。</span>
+ </section>
  <section id="entry" aria-labelledby="newTitle">
   <div class="intro"><h2 id="newTitle">导入文献</h2><p>在当前 Chrome 个人资料里查询清华馆藏，下载后核对题名与 DOI。</p></div>
   <div class="inputs">
@@ -62,7 +69,7 @@
 <input id="pdf" type="file" hidden accept="application/pdf,.pdf">
 <dialog id="guide"><h2>在 Chrome 里下载文献</h2><ol>
 <li>在日常使用的个人资料登录清华馆藏。导入清单后，勾选文献并点击「下载所选」。</li>
-<li>扩展会在这个窗口逐篇查询。需登录或验证时，点「原页」，完成后回到此页点「继续」。同一平台连续 3 篇需要登录或验证时，本轮暂缓该平台。</li>
+<li>自动任务标签页和并发下载默认各 5 篇，可在任务开始前分别设置。下载数受任务标签页数量限制。需登录或验证的页面会保留，队列继续处理其他文献。点「原页」完成验证，本轮结束后点「继续」。同一平台连续 3 篇需要登录或验证时，本轮暂缓该平台。</li>
 <li>自动模式适用于 Wiley、ScienceDirect、Nature、PNAS、SpringerLink、Taylor &amp; Francis、Oxford Academic、JSTOR、EBSCO、ProQuest 和 SAGE 易阅通。各平台需要有效的全文权限。</li>
 <li>点击「启用自动下载」。默认跟随 Chrome 下载位置，授权读取同一目录后可自动核验。也可选择下载目录里的 TLD 子文件夹。</li>
 <li>选择「自定义文件夹」并授权读写，即可把 PDF 存到所选位置。出版商原生下载另需授权下载目录中的 TLD 文件夹暂存。插件核对转存结果后仅清理本次暂存文件。切换位置不移动旧文件。</li>

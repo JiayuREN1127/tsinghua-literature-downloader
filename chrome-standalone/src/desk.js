@@ -1,4 +1,4 @@
-import {runBatch} from './batch.js'
+import {runBatch,limit} from './batch.js'
 import {readInput} from './records.js'
 import {Automatic} from './automatic.js'
 import {Library} from './library.js'
@@ -9,6 +9,17 @@ const $=id=>document.getElementById(id)
 const stateNames={pending:'未开始',busy:'进行中',waiting:'需检查',verify:'需登录或验证',manual:'待核验文件',verified:'已核验'}
 const key='tld.queue.1'
 const size=20
+const tabLimit=$('tabLimit'),downloadLimit=$('downloadLimit')
+for(const field of [tabLimit,downloadLimit]){
+ const setting='tld.'+field.id
+ for(let i=1;i<=15;i++)field.add(new Option(String(i),String(i)))
+ field.value='5'
+ try{field.value=String(limit(localStorage.getItem(setting)))}catch{}
+ field.onchange=()=>{
+  try{localStorage.setItem(setting,field.value)}
+  catch{message('当前设置仅本次有效，未能保存到浏览器。')}
+ }
+}
 let rows=[],page=0,running=false,controller,chosen,clock
 function message(text){
  $('message').textContent=text
@@ -38,6 +49,7 @@ function filtered(){
 const canRun=r=>r.state!=='verified'&&!!r.doi
 function toolbar(visible){
  automatic.setBusy(running)
+ tabLimit.disabled=downloadLimit.disabled=running
  const selected=rows.filter(r=>r.checked&&canRun(r)).length
  const selectable=visible.filter(canRun)
  const n=selectable.filter(r=>r.checked).length
@@ -52,7 +64,7 @@ function toolbar(visible){
  $('clear').disabled=running
  $('reset').disabled=running||selected===0
  const count=s=>rows.filter(r=>r.state===s).length
- $('summary').textContent='共 '+rows.length+' 篇　已核验 '+count('verified')+'　需登录或验证 '+count('verify')+'　待核验文件 '+count('manual')+'　需检查 '+count('waiting')
+ $('summary').textContent='共 '+rows.length+' 篇　进行中 '+count('busy')+'　已核验 '+count('verified')+'　需登录或验证 '+count('verify')+'　待核验文件 '+count('manual')+'　需检查 '+count('waiting')
 }
 function render(){
  $('entry').hidden=rows.length>0
@@ -195,7 +207,7 @@ async function start(batch){
  const {signal}=controller
  render()
  try{
-  await runBatch(batch,signal,library,verify,update)
+  await runBatch(batch,signal,library,verify,update,{tabs:tabLimit.value,downloads:downloadLimit.value})
  }finally{
   running=false;controller=null;persist();render()
   if(signal.aborted)message('任务已暂停。勾选文献后可以继续。')

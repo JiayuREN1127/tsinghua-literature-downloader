@@ -6,7 +6,7 @@ Chinese version: [README_CN.md](README_CN.md)
 
 ## Standalone Chrome extension
 
-[Download TLD-Chrome-1.3.5.zip](chrome-standalone/TLD-Chrome-1.3.5.zip), extract it, and load the folder containing `manifest.json` from `chrome://extensions` in Developer mode. Choose **清华文献下载器 · 独立版** in the Extensions menu. It uses the current profile to look up holdings and download authorized PDFs. PDF.js verifies the files locally. The extension runs independently of the desktop app and Node.js. See the [setup and usage guide](chrome-standalone/README.md).
+[Download TLD-Chrome-1.4.0.zip](chrome-standalone/TLD-Chrome-1.4.0.zip), extract it, and load the folder containing `manifest.json` from `chrome://extensions` in Developer mode. Choose **清华文献下载器 · 独立版** in the Extensions menu. It uses the current profile to look up holdings and download authorized PDFs. PDF.js verifies the files locally. The extension runs independently of the desktop app and Node.js. See the [setup and usage guide](chrome-standalone/README.md).
 
 PDFs go to the Chrome download directory by default. Enable automatic downloads to choose a different folder or to verify saved files locally. For native publisher downloads to a custom folder, grant read and write access to the TLD staging folder inside the Chrome download directory. The extension checks the saved copy before removing its temporary file. Automatic saving supports 11 platforms. Publisher sign-in and human verification remain interactive.
 

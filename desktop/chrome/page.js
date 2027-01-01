@@ -32,6 +32,7 @@ export async function inPage(m){
  const name=a=>(a.innerText||'').trim().slice(0,140)
  if(m.op==='services'){
   if(host!==alma||challenge)return [[],c]
+  if(m.standalone&&/no full text available|无可用全文/i.test(head))c.noHoldings=true
   const items=links.map((a,index)=>({a,index})).filter(({a})=>validService(a)&&!/license|show all|show less/i.test(name(a))).slice(0,40)
   let pos=0
   return [items.map(({a,index},i)=>{
@@ -74,10 +75,55 @@ export async function inPage(m){
   search:/^search results/i.test(document.title),
   author:meta('citation_author').slice(0,120),year:meta('citation_publication_date').match(/\b(?:19|20)\d\d\b/)?.[0],
   full:access||/open access/i.test(head)}
+ if(m.standalone&&db==='ebsco')e.reader=!!reader
  if(db==='wiley'){
   const institution=/access through\s+tsinghua university/i.test(head)
   if(!/full access/i.test(text)&&(/get access to the full version|institutional login|log in via your institution/i.test(head)||(!m.standalone&&institution)))e.login=true
-  if(m.standalone)e.institution=institution
+  if(m.standalone){
+   e.institution=institution
+   // Wiley's ePDF reader can omit both citation metadata and access badges.
+   // A download control is evidence only inside this DOI's own reader.
+   let path=''
+   try{path=decodeURIComponent(location.pathname).toLowerCase()}catch{}
+   const reader=path.match(/^\/doi\/(?:epdf|pdf|pdfdirect)\/(.+)$/)
+   if(reader){
+    e.wrong ||= reader[1]!==doi
+    e.matches=!e.wrong
+   }
+   const visible=a=>a.getClientRects?.().length&&!a.disabled&&a.getAttribute?.('aria-disabled')!=='true'&&
+    !a.closest?.('[hidden],[inert],[aria-hidden="true"]')&&a.checkVisibility?.({visibilityProperty:true,opacityProperty:true})!==false
+   const same=(a,type)=>{
+    try{
+     const u=new URL(a.href)
+     return !u.username&&!u.password&&u.origin===origin&&decodeURIComponent(u.pathname).toLowerCase()==='/doi/'+type+'/'+doi
+    }catch{return false}
+   }
+   if(reader&&e.matches&&!challenge&&!e.denied){
+    const controls=[...links,...(document.querySelectorAll?.('button,[role="button"],[role="link"]')||[])]
+    e.wileyReader=controls.some(a=>{
+     if(!visible(a))return false
+     const label=[a.innerText,a.textContent,a.getAttribute?.('aria-label'),a.getAttribute?.('title')].join(' ')
+     if(!/\bdownload\s*(?:the\s+)?pdf\b|下载\s*PDF/i.test(label))return false
+     return !a.href||same(a,'pdfdirect')||same(a,'pdf')||same(a,'epdf')
+    })
+    if(e.wileyReader)e.full=true
+   }
+   if(m.op==='readerPDF'){
+    if(!e.wileyReader||host!==m.host||location.port||!/^10\.\d{4,9}\/[^\s?#\\]+$/.test(doi)||
+       doi.split('/').some(s=>!s||s==='.'||s==='..'))return false
+    // Follow Wiley's native download route in this tab, never an arbitrary
+    // control URL. A file response leaves the existing reader in place.
+    location.assign(origin+'/doi/pdfdirect/'+m.doi.split('/').map(encodeURIComponent).join('/')+'?download=true')
+    return true
+   }
+   const viewer=!reader&&matches&&!challenge&&!e.denied&&links.find(a=>same(a,'epdf')&&visible(a))
+   e.wileyViewer=!!viewer
+   if(m.op==='wileyViewer'){
+    if(!viewer||host!==m.host||location.port)return false
+    location.assign(viewer.href)
+    return true
+   }
+  }
  }
  if(m.op==='live')return [host,e]
  function natureExcerpt(doi,title,standalone){
@@ -118,7 +164,7 @@ export async function inPage(m){
    // An institutional sign-in button alone does not establish entitlement.
    const labels=text.replace(/\b(?:get|request|purchase|buy|no|without)\s+full access\b/ig,'')
    p.fullAccess=/\bfull access\b/i.test(labels)
-   e.full=p.fullAccess||/access provided by.*tsinghua|brought to you by.*tsinghua|open access|清华大学提供/i.test(labels.slice(0,3500))
+   e.full=!!e.wileyReader||p.fullAccess||/access provided by.*tsinghua|brought to you by.*tsinghua|open access|清华大学提供/i.test(labels.slice(0,3500))
    e.tf=links.some(a=>{
     try{
      const u=new URL(a.href)

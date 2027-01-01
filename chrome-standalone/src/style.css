@@ -15,6 +15,9 @@ button.primary:hover:not(:disabled){background:#422775}
 button.quiet{color:var(--purple);background:transparent;border:1px solid transparent}
 :focus-visible{outline:2px solid #446699;outline-offset:3px}
 #automatic{margin-top:23px;padding:15px 18px;border:1px solid var(--line);border-radius:12px;background:white}
+#limits{margin:12px 0;padding:0 4px}
+#limits label{font-size:13px}
+#limits select{margin-left:4px;min-height:32px;padding:4px 8px}
 #automatic p{margin:2px 0 0;font-size:13px}
 #automatic .actions{gap:8px}
 .location{flex:1 1 360px;min-width:0;overflow-wrap:anywhere}

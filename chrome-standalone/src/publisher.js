@@ -4,7 +4,7 @@ export const nativeSites=new Set(['nature','springer','tandfonline','proquest','
 
 // Serialized by chrome.scripting. Resolve the target twice: once to arm the
 // listener, again just before following it, to detect a changed tab or link.
-export function articleTarget({db,host,doi,title,expected}){
+export function articleTarget({db,host,doi,title,expected,sameTab}){
  if(location.protocol!=='https:'||location.port||location.hostname!==host)return null
  const body=(document.body?.innerText||'').slice(0,3500)
  if(/just a moment|client challenge|checking your browser|verify you are human|are you a robot|captcha challenge|security verification|access denied|no full text available|统一身份认证|人机验证/i.test(document.title+' '+body))return null
@@ -43,7 +43,13 @@ export function articleTarget({db,host,doi,title,expected}){
  }else if(db==='oxford'&&host==='academic.oup.com'){
   const ok=s=>s&&valid(s,(u,p)=>u.origin===origin&&p.includes('/article-pdf/'))
   const primary=meta('citation_pdf_url')
-  if(ok(primary))link=new URL(primary,origin).href
+  // Oxford's visible PDF action may include a query string absent from metadata.
+  const code=id.match(/^10\.1093\/[\w.-]+\/([\w.-]+)$/)?.[1]
+  const buttons=links.filter(a=>ok(a.href)&&a.getClientRects?.().length&&
+   /\bpdf\b/i.test([a.innerText,a.getAttribute?.('aria-label'),a.getAttribute?.('title')].join(' '))&&
+   valid(a.href,(u,p)=>code&&p.endsWith('/'+code+'.pdf')||ok(primary)&&u.pathname===new URL(primary,origin).pathname))
+  if(buttons.length&&new Set(buttons.map(a=>a.href)).size===1)anchor=buttons[0]
+  else if(ok(primary))link=new URL(primary,origin).href
   else{
    const found=[...new Set(links.filter(a=>ok(a.href)).map(a=>a.href))]
    if(found.length===1)link=found[0]
@@ -60,10 +66,14 @@ export function articleTarget({db,host,doi,title,expected}){
  if(!link)return null
  if(!expected)return link
  if(link!==expected)return false
- if(anchor&&(db==='proquest'||db==='nature'||anchor.target==='_blank'))anchor.click()
+ if(anchor&&(db==='proquest'||db==='nature'||db==='oxford'||anchor.target==='_blank')){
+  const target=anchor.target
+  if(sameTab)anchor.target='_self'
+  try{anchor.click()}finally{if(sameTab)anchor.target=target}
+ }
  else{
   const a=document.createElement('a')
-  a.href=link;a.target='_blank';a.rel='noopener'
+  a.href=link;a.target=sameTab?'_self':'_blank';a.rel='noopener'
   document.body.append(a);a.click();a.remove()
  }
  return true

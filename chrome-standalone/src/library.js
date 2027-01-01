@@ -149,17 +149,36 @@ export class Library {
   if(!signal.aborted&&this.pages.get(row.doi)===p&&p.pdfTab===id)
    await this.io.tabs.remove(id).catch(()=>{})
  }
+ // Check the current task page or its single attributable PDF child.
+ async gated(row,p,job,signal){
+  if(signal.aborted||this.pages.get(row.doi)!==p)return false
+  const id=p.pdfTab
+  let live
+  if(id===undefined){
+   live=await this.exec(row,'live')
+  }else{
+   const child=await this.io.tabs.get(id).catch(()=>null)
+   if(child?.windowId!==this.windowId||child.openerTabId!==p.tab||child.pinned||child.incognito||
+      child.pendingUrl||!(job.link?child.url===job.link:safePaper(child.url,p.db,job.host,row,job.pii)))return false
+   const [result]=await this.io.scripting.executeScript({target:{tabId:id},world:'ISOLATED',func:inPage,
+    args:[{op:'live',doi:row.doi,title:row.title,standalone:true}]}).catch(()=>[])
+   live=result?.result
+  }
+  const [host,state]=live||[]
+  return !signal.aborted&&this.pages.get(row.doi)===p&&p.pdfTab===id&&host===job.host&&
+   !state?.wrong&&(state?.challenge||state?.login&&!state.full)
+ }
  async capture(row,p,c,info,e,signal,attempt){
-  const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title,host:c.host}
-  let open=()=>this.exec(row,'startPDF',job)
+  const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title,host:c.host,sameTab:!!attempt.tabs}
+  let open=()=>this.exec(row,e.wileyReader?'readerPDF':'startPDF',job)
   if(nativeSites.has(p.db)){
    const link=await this.exec(row,'target',{host:c.host})
    signal.throwIfAborted()
    if(!link)return this.report(row,'manual','未找到与本篇匹配的全文链接，请查看原页')
    job.link=link
-   open=()=>this.exec(row,'target',{host:c.host,expected:link})
+   open=()=>this.exec(row,'target',{host:c.host,expected:link,sameTab:job.sameTab})
   }
-  this.report(row,'busy','正在等待 Chrome 保存 PDF，若出现验证请在文献窗口完成')
+  this.report(row,'busy','正在等待 Chrome 保存 PDF')
   let res,stop
   try{
    // Chrome can announce the child after executeScript has returned.
@@ -167,22 +186,10 @@ export class Library {
    res=await this.automatic.capture(job,()=>{
     stop=this.watchPDF(p)
     return open()
-   },signal)
+   },signal,undefined,()=>this.gated(row,p,job,signal))
    if(res.bytes&&res.path&&!res.fault)await this.closePDF(row,p,job,c.host,signal)
-   // A real challenge on the paper's own PDF tab counts as a login event,
-   // not a failed transfer. Never inspect unrelated or pre-existing tabs.
-   if(p.db==='wiley'&&res.fault==='no_file'&&p.pdfTab!==undefined&&!signal.aborted){
-    const id=p.pdfTab
-    const child=await this.io.tabs.get(id).catch(()=>null)
-    if(child?.windowId===this.windowId&&child.openerTabId===p.tab&&!child.pinned&&!child.incognito&&
-       !child.pendingUrl&&safePaper(child.url,'wiley',c.host,row)){
-     const [result]=await this.io.scripting.executeScript({target:{tabId:id},world:'ISOLATED',func:inPage,
-      args:[{op:'live',doi:row.doi,title:row.title,standalone:true}]}).catch(()=>[])
-     const [host,state]=result?.result||[]
-     if(!signal.aborted&&p.pdfTab===id&&host===c.host&&!state?.wrong&&(state?.challenge||state?.login&&!state.full)){
-      return this.report(row,'verify','请在 Wiley PDF 页完成登录或验证，再点「继续」')
-     }
-    }
+   if(res.fault==='verify'||res.fault==='no_file'&&await this.gated(row,p,job,signal)){
+    return this.report(row,'verify',p.db==='wiley'?'请在 Wiley PDF 页完成登录或验证，再点「继续」':gate)
    }
   }finally{
    stop?.()
@@ -192,6 +199,28 @@ export class Library {
   attempt.fault=res.fault
   return this.report(row,'manual',res.message)
  }
+ // Serialize just slot allocation. Page loads, inspections and transfers overlap.
+ async createPage(row,signal,tabs){
+  const previous=this.opening
+  let unlock
+  this.opening=new Promise(resolve=>{unlock=resolve})
+  try{
+   await previous
+   signal.throwIfAborted()
+   const ordinary=()=>[...this.pages].filter(([,v])=>!v.protected)
+   while(ordinary().length>=tabs){
+    const old=ordinary().find(([,v])=>v.releasable)
+    if(!old)break
+    await this.release(old[0],signal)
+    signal.throwIfAborted()
+   }
+   const t=await this.io.tabs.create({windowId:this.windowId,url:resolver(row.doi),active:false})
+   if(t.incognito||t.windowId!==this.windowId||!Number.isInteger(t.id))throw Error('无法创建文献标签页')
+   const page={tab:t.id,db:null}
+   this.pages.set(row.doi,page)
+   return page
+  }finally{unlock()}
+ }
  async run(row,signal,attempt={},compareLocal=false){
   const {paused=new Map()}=attempt
   const report=(state,note,fault)=>{
@@ -199,26 +228,31 @@ export class Library {
    this.report(row,state,note)
   }
   let p=await this.owned(row.doi)
+  signal.throwIfAborted()
   if(p?.db){
-   if(paused.has(p.db))return report('waiting',paused.get(p.db))
+   if(paused.has(p.db))return report(p.protected?'verify':'waiting',paused.get(p.db))
    attempt.provider=row.provider=p.db
   }
-  if(p)p.releasable=false
-  if(!p){
-   // Reclaim one old article only when needed. Keep verification pages open.
-   if(this.pages.size>=14){
-    const old=[...this.pages].find(([,page])=>page.releasable)
-    if(old)await this.release(old[0])
-   }
-   if(this.pages.size>=14)return report('waiting','保留的任务页已满，请先处理已打开的文献')
+  if(p){
+   p.releasable=false
+   p.protected=false
+  }else{
    report('busy','查询清华馆藏')
-   const t=await this.io.tabs.create({windowId:this.windowId,url:resolver(row.doi),active:false})
-   if(t.incognito||t.windowId!==this.windowId||!Number.isInteger(t.id))throw Error('无法创建文献标签页')
-   p={tab:t.id,db:null}
-   this.pages.set(row.doi,p)
+   p=await this.createPage(row,signal,attempt.tabs||5)
+  }
+  const ready=async()=>{
+   if(attempt.beginTransfer){
+    report('busy','等待下载名额')
+    await attempt.beginTransfer()
+    if(paused.has(p.db)){
+     report('waiting',paused.get(p.db))
+     return false
+    }
+   }
+   return true
   }
   const start=Date.now()
-  let shown=false,challengeAt=0,withoutArticle=0,missingAt=0,natureAt=0
+  let withoutArticle=0,missingAt=0,natureAt=0
   let readerAt=0,wileyAt=0,openedViewer=false
   while(Date.now()-start<65000){
    signal.throwIfAborted()
@@ -226,7 +260,6 @@ export class Library {
     const service=await this.exec(row,'services')
     if(!service||blocked(service[1])){
      if(Date.now()-start>12000||blocked(service?.[1])){
-      await this.focus(row.doi)
       return report('verify',gate)
      }
     }else{
@@ -243,7 +276,7 @@ export class Library {
       if(!await this.exec(row,'select',{index:choice.index,name:choice.name}))throw Error('馆藏链接已更新，请重新检查')
       attempt.provider=row.provider=p.db=choice.db
       report('busy','确认文章与访问权限')
-     }else if(Date.now()-start>15000){
+     }else if(service[1]?.noHoldings||Date.now()-start>15000){
       return report('waiting','未匹配到覆盖该年份的支持平台，请查看馆藏原页')
      }
     }
@@ -252,13 +285,17 @@ export class Library {
    const data=await this.exec(row,'inspect')
    if(!data){
     missingAt ||= Date.now()
-    if(Date.now()-missingAt>14000){await this.focus(row.doi);return report('verify',gate)}
+    if(Date.now()-missingAt>14000)return report('verify',gate)
     await delay(600);continue
    }
    missingAt=0
    const [c,info,e]=data
    if(!allowed(p.db,c.host,row.doi))return report('waiting','目标平台与馆藏不符，已暂停')
    const actual=providerFor(c.host)
+   if(e.challenge||blocked(c)){
+    attempt.provider=row.provider=p.db=actual
+    return report('verify',gate)
+   }
    if(paused.has(actual)){
     await this.release(row.doi)
     row.provider=actual
@@ -266,12 +303,6 @@ export class Library {
     return report('waiting',paused.get(actual))
    }
    attempt.provider=row.provider=p.db=actual
-   if(e.challenge||blocked(c)){
-    if(!shown){await this.focus(row.doi);shown=true}
-    challengeAt ||= Date.now()
-    if(Date.now()-challengeAt>(this.automatic?.allowed?42000:15000))return report('verify',gate)
-    await delay(900);continue
-   }
    if(e.wrong||e.denied)return report('waiting',e.wrong?'实际 DOI 与清单不符':'未确认本机构访问权限')
    if(p.db==='pnas'&&e.pnasIndex&&!p.followed&&/^10\.1073\/pnas\.[0-9a-z.-]+$/i.test(row.doi)){
     signal.throwIfAborted()
@@ -282,15 +313,8 @@ export class Library {
    }
    if(!e.matches){
     withoutArticle ||= Date.now()
-    if((p.db==='ebsco'||p.db==='wiley')&&!shown&&Date.now()-withoutArticle>=2500){
-     await this.focus(row.doi)
-     shown=true
-    }
+    if(e.login)return report('verify',gate)
     if(Date.now()-withoutArticle>12000){
-     if((p.db==='ebsco'||p.db==='wiley')&&e.login){
-      await this.focus(row.doi)
-      return report('verify',gate)
-     }
      return report('waiting','尚未匹配到该文献，请查看原页')
     }
     await delay(700);continue
@@ -301,6 +325,7 @@ export class Library {
    if(!row.year&&e.year)row.year=Number(e.year)
    if(compareLocal&&p.db!=='nature')return report('manual','官网比对只支持 Nature 文章')
    if(p.db==='ebsco'&&!e.cds){
+    if(e.login&&!e.viewer&&!e.reader)return report('verify',gate)
     if(!readerAt){
      readerAt=Date.now()
      report('busy','等待 EBSCO 阅读器加载 PDF 资源')
@@ -311,31 +336,34 @@ export class Library {
      openedViewer=await this.exec(row,'ebscoViewer')
      if(openedViewer){withoutArticle=0;readerAt=0;await delay(650);continue}
     }
-    if(!shown&&elapsed>=2500){await this.focus(row.doi);shown=true}
     if(elapsed<30000){await delay(650);continue}
     if(e.login)return report('verify',gate)
     return report('waiting','EBSCO 阅读器未加载 PDF 资源，请在原页打开全文后继续')
    }
    const native=p.db==='wiley'||p.db==='sciencedirect'
    if(native){
-    const available=p.db==='wiley'?info.fullAccess||(e.full&&e.tf):info.viewPdfLinks?.length
+    const available=p.db==='wiley'?e.wileyReader||info.fullAccess||(e.full&&e.tf):info.viewPdfLinks?.length
     if(!available){
      if(p.db==='wiley'){
+      if(e.login)return report('verify','请在 Wiley 原页完成机构登录后继续')
+      if(e.wileyViewer&&!openedViewer){
+       signal.throwIfAborted()
+       openedViewer=await this.exec(row,'wileyViewer',{host:c.host})
+       if(openedViewer){wileyAt=0;withoutArticle=0;await delay(500);continue}
+      }
       if(!wileyAt){
        wileyAt=Date.now()
        report('busy','等待 Wiley 确认本篇全文权限')
       }
       const elapsed=Date.now()-wileyAt
-      if(!shown&&elapsed>=2500){await this.focus(row.doi);shown=true}
       if(elapsed<20000){await delay(750);continue}
-      if(e.login)return report('verify','请在 Wiley 原页完成机构登录后继续')
       return report('waiting',e.institution?'Wiley 仅显示机构入口，未确认本篇全文权限':'Wiley 未确认本篇全文权限或匹配的 PDF 入口')
      }
-     if(!shown){await this.focus(row.doi);shown=true}
      withoutArticle ||= Date.now()
      if(!e.login&&Date.now()-withoutArticle<6000){await delay(750);continue}
      return report(e.login?'verify':'manual',e.login?'请在原页确认机构全文权限，再点「继续」':'未找到本篇可用的全文入口，请查看原页')
     }
+    if(!await ready())return
     if(this.automatic?.allowed)return this.capture(row,p,c,info,e,signal,attempt)
     if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」','manual_save')
     return report('manual','请从原页打开 PDF，保存后选「核验文件」','manual_save')
@@ -351,7 +379,6 @@ export class Library {
    }
    if(compareLocal)return report('manual','官网未提供与题录匹配的文章正文，文件保留待核验')
    if(p.db==='pnas'&&e.login&&!e.pnas){
-    await this.focus(row.doi)
     return report('verify','PNAS 未显示全文权限，请在原页通过 institution 登录后继续')
    }
    if(e.login&&!e.full&&!e.nature&&!e.springer&&!e.oxford&&!e.pnas&&!(p.db==='ebsco'&&e.cds))return report('verify',gate)
@@ -364,13 +391,14 @@ export class Library {
      withoutArticle ||= Date.now()
      if(Date.now()-withoutArticle<6000){await delay(600);continue}
     }
+    if(!await ready())return
     return this.capture(row,p,c,info,e,signal,attempt)
    }
+   if(!await ready())return
    report('busy','正在读取正文 PDF')
    const bytes=await this.collect(row,signal)
    signal.throwIfAborted()
    if(bytes?.access){
-    await this.focus(row.doi)
     return report('verify','出版商返回网页或访问限制，请在原页确认全文权限后继续')
    }
    if(bytes)return {bytes,excerpt:e.natureExcerpt}

@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.5'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.4.0'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -541,7 +541,7 @@ async function simulateBatch(cases){
  await runBatch(rows,new AbortController().signal,library,async(r,s)=>{
   updateRow(r,s.state,s.fault||s.state)
   return s.fault
- },updateRow)
+ },updateRow,{tabs:1})
  return rows
 }
 test('Single article failures never suppress later papers, even before the first match',async()=>{
@@ -972,4 +972,156 @@ test('Wiley PDF challenge stays open and counts as verification only for this ar
   assert.equal(row.state,same?'verify':'manual')
   assert.deepEqual(closed,[])
  }
+})
+
+test('Wiley reader with a file-size label can download without an access badge',async t=>{
+ const {lib,run,elapsed}=delayedArticle(t,'wiley','DETAILS')
+ const origin=location.origin,opened=[]
+ globalThis.location={origin,protocol:'https:',hostname:new URL(origin).hostname,
+  pathname:'/doi/epdf/'+doi,assign:url=>opened.push(url)}
+ document.title='Viewer'
+ document.links=[{href:origin+'/doi/pdfdirect/'+doi,innerText:'Download PDF • 651.9 KB',getClientRects:()=>[{}]}]
+ lib.automatic.capture=async(job,open)=>{
+  assert.equal(await open(),true)
+  return {bytes:sample().bytes,path:'Test/example.pdf'}
+ }
+ assert.ok((await run()).saved)
+ assert.deepEqual(opened,[origin+'/doi/pdfdirect/'+doi+'?download=true'])
+ assert.equal(elapsed(),0)
+})
+test('Wiley reader rechecks the DOI, host, visible control and challenge at download time',async t=>{
+ delayedArticle(t,'wiley','DETAILS')
+ const origin=location.origin,host=location.hostname
+ const a={innerText:'Download PDF',getClientRects:()=>[{}]}
+ document.links=[a]
+ const open=()=>inPage({op:'readerPDF',host,standalone:true,doi,title})
+ for(const bad of ['doi','label','hidden','disabled','challenge','denied','other','metadata','notReader','foreign']){
+  location.pathname='/doi/epdf/'+doi
+  document.body.innerText='DETAILS'
+  document.querySelector=()=>null
+  a.innerText='Download PDF';a.href=origin+'/doi/pdfdirect/'+doi
+  a.disabled=bad==='disabled';a.getClientRects=()=>bad==='hidden'?[]:[{}]
+  if(bad==='doi')location.pathname+='0'
+  if(bad==='label')a.innerText='Purchase access'
+  if(bad==='challenge')document.body.innerText='Verify you are human'
+  if(bad==='denied')document.body.innerText='Access denied'
+  if(bad==='other')a.href+='x'
+  if(bad==='metadata')document.querySelector=()=>({content:doi+'2'})
+  if(bad==='notReader')location.pathname='/doi/'+doi
+  if(bad==='foreign')a.href='https://example.org/doi/pdfdirect/'+doi
+  assert.equal(await open(),false,bad)
+ }
+})
+test('Wiley follows an observed same-article ePDF link once, then checks the reader',async t=>{
+ const {lib,run}=delayedArticle(t,'wiley','Article')
+ const origin=location.origin,opened=[]
+ globalThis.location={origin,protocol:'https:',hostname:new URL(origin).hostname,
+  pathname:'/doi/'+doi,assign:url=>{
+   opened.push(url)
+   location.pathname=new URL(url).pathname
+   document.links=[{innerText:'Download PDF',href:origin+'/doi/pdfdirect/'+doi,getClientRects:()=>[{}]}]
+  }}
+ const href=origin+'/doi/epdf/'+doi+'?saml_referrer'
+ document.links=[{href,innerText:'PDF',getClientRects:()=>[{}]}]
+ lib.automatic.capture=async(job,open)=>{
+  assert.equal(await open(),true)
+  return {bytes:sample().bytes,path:'Test/example.pdf'}
+ }
+ assert.ok((await run()).saved)
+ assert.deepEqual(opened,[href,origin+'/doi/pdfdirect/'+doi+'?download=true'])
+})
+test('A confirmed verification page immediately frees its worker without taking focus',async t=>{
+ const {run,row,elapsed,lib}=delayedArticle(t,'wiley','Verify you are human')
+ lib.focus=()=>assert.fail('unexpected focus')
+ await run()
+ assert.equal(elapsed(),0)
+ assert.equal(row.state,'verify')
+})
+test('Five protected verification tabs do not consume the next five task slots',async()=>{
+ const opened=[],closed=[]
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:9}),
+  create:async()=>{opened.push(1);return {id:opened.length,windowId:9}},remove:async id=>closed.push(id)}}
+ const lib=new Library(9,updateRow,io)
+ lib.exec=async()=>[[],{captcha:true}]
+ const rows=Array.from({length:12},(_,i)=>({id:'T'+i,doi:doi+i}))
+ await runBatch(rows,AbortSignal.timeout(1500),lib,null,updateRow)
+ assert.equal(opened.length,12)
+ assert.equal(lib.pages.size,12)
+ assert.ok(rows.every(r=>r.state==='verify'))
+ assert.deepEqual(closed,[])
+})
+test('Default and independent transfer limits hold even with out-of-order finishes',async()=>{
+ for(const [options,tabs,downloads] of [[{},5,5],[{tabs:'4',downloads:'2'},4,2],[{tabs:2,downloads:5},2,2]]){
+  let active=0,peak=0,writing=0,simultaneous=0
+  const rows=Array.from({length:12},(_,i)=>({id:i,doi:doi+i}))
+  const lib={pages:new Map(),async run(r,s,a){
+   peak=Math.max(peak,++active)
+   await a.beginTransfer()
+   simultaneous=Math.max(simultaneous,++writing)
+   await new Promise(resolve=>setTimeout(resolve,r.id%3+1))
+   return {id:r.id}
+  }}
+  await runBatch(rows,AbortSignal.timeout(2000),lib,async(r,source)=>{
+   writing--;active--
+   updateRow(r,'verified',source.id)
+  },updateRow,options)
+  assert.deepEqual([peak,simultaneous],[tabs,downloads])
+  assert.ok(rows.every(r=>r.state==='verified'&&r.note===r.id))
+ }
+})
+test('Pause prevents queued transfers and unscheduled rows from starting',async()=>{
+ const ctl=new AbortController(),started=[]
+ const rows=Array.from({length:10},(_,i)=>({id:i,doi:doi+i}))
+ const lib={pages:new Map(),async run(r,s,a){
+  await a.beginTransfer()
+  started.push(r.id)
+  ctl.abort()
+ }}
+ await runBatch(rows,ctl.signal,lib,null,updateRow,{tabs:5,downloads:1})
+ assert.deepEqual(started,[0])
+ assert.ok(rows.slice(5).every(r=>!r.state))
+})
+test('Native parallel transfers share one filename listener and reject ambiguous events',async()=>{
+ const api={onChanged:event(),onDeterminingFilename:event()}
+ const jobs=[wiley,{...wiley,doi:doi+'2'}]
+ const promises=jobs.map((j,i)=>watchDownload(j,()=>true,{api,name:i+'.pdf',timeout:500}))
+ assert.equal(api.onDeterminingFilename.listeners.size,1)
+ for(const i of [1,0]){
+  const file={...item(50+i),url:item().url.replace(doi,jobs[i].doi)}
+  let suggestions=0
+  api.onDeterminingFilename.emit(file,v=>{suggestions++;assert.equal(v.filename,i+'.pdf')})
+  assert.equal(suggestions,1)
+  api.onChanged.emit({id:file.id,state:{current:'complete'}})
+ }
+ const results=await Promise.all(promises)
+ assert.deepEqual(results.map(x=>x.name),['0.pdf','1.pdf'])
+ assert.equal(api.onDeterminingFilename.listeners.size,0)
+ const ctl=new AbortController()
+ const ambiguous=jobs.map(()=>watchDownload(wiley,()=>true,{api,signal:ctl.signal}))
+ let count=0
+ api.onDeterminingFilename.emit(item(),v=>{count++;assert.equal(v,undefined)})
+ assert.equal(count,1)
+ ctl.abort()
+ await Promise.all(ambiguous)
+ assert.equal(api.onDeterminingFilename.listeners.size,0)
+})
+test('Oxford clicks the live PDF action for this DOI and ignores neighbouring articles',t=>{
+ const old={document:globalThis.document,location:globalThis.location}
+ t.after(()=>Object.assign(globalThis,old))
+ const host='academic.oup.com',doi='10.1093/example/abc123'
+ const url='https://'+host+'/example/article-pdf/42/abc123.pdf'
+ const clicked=[]
+ const link=href=>({href,innerText:'PDF',getClientRects:()=>[{}],target:'_blank',click(){clicked.push(this.href)}})
+ const button=link(url+'?download=1')
+ globalThis.location=new URL('https://'+host+'/example/article/42')
+ globalThis.document={title,body:{innerText:title},links:[link(url.replace('123','124')),button],
+  querySelector:q=>q.includes('citation_doi')?{content:doi}:q.includes('citation_pdf_url')?{content:url}:null}
+ const job={db:'oxford',host,doi,title,sameTab:true}
+ const expected=articleTarget(job)
+ assert.equal(expected,button.href)
+ assert.ok(articleTarget({...job,expected}))
+ assert.deepEqual(clicked,[expected])
+ assert.equal(button.target,'_blank')
+ button.href+='x'
+ assert.equal(articleTarget({...job,expected}),false)
 })
