@@ -89,6 +89,7 @@ export function startPublisher(job){
  const title=normalize(job.title)
  if(!meta&&!source.endsWith('/'+doi)&&!text.toLowerCase().includes(doi)&&!(title.length>=12&&normalize(text).includes(title)))return false
  if(job.db==='wiley'){
+  if(job.host&&host!==job.host)return false
   if(!/(^|\.)onlinelibrary\.wiley\.com$/.test(host)||!/^10\.\d{4,9}\/[^\s?#]+$/.test(doi))return false
   const parts=job.doi.split('/')
   if(parts.some(s=>!s||s==='.'||s==='..'))return false

@@ -57,7 +57,11 @@ export async function inPage(m){
  const heading=meta('citation_title')||document.querySelector('h1')?.innerText||document.title
  const doi=m.doi.toLowerCase(),title=norm(m.title)
  const named=title.length>=12 && [heading,document.title,head].some(v=>norm(v).includes(title))
- const matches=actual?actual===doi:named||head.toLowerCase().includes(doi)
+ // Reader headings may truncate long titles. A prefix can identify a
+ // candidate viewer, never override an explicit DOI or verify the saved PDF.
+ const reader=m.standalone&&db==='ebsco'&&/\/viewer\/pdf\//i.test(location.pathname)
+ const shortened=reader&&title.length>36&&[heading,document.title].some(s=>norm(s).startsWith(title.slice(0,36)))
+ const matches=actual?actual===doi:named||head.toLowerCase().includes(doi)||!!shortened
  const pnasIndex=db==='pnas'&&/^\/toc\/pnas(?:\/|$)/i.test(location.pathname)&&!actual
  if(m.op==='pnasArticle'){
   if(!pnasIndex||challenge||/access denied/i.test(head)||!/^10\.1073\/pnas\.[0-9a-z.-]+$/i.test(doi))return false
@@ -70,7 +74,11 @@ export async function inPage(m){
   search:/^search results/i.test(document.title),
   author:meta('citation_author').slice(0,120),year:meta('citation_publication_date').match(/\b(?:19|20)\d\d\b/)?.[0],
   full:access||/open access/i.test(head)}
- if(db==='wiley'&&!/full access/i.test(text)&&/get access to the full version|access through tsinghua university|institutional login|log in via your institution/i.test(head))e.login=true
+ if(db==='wiley'){
+  const institution=/access through\s+tsinghua university/i.test(head)
+  if(!/full access/i.test(text)&&(/get access to the full version|institutional login|log in via your institution/i.test(head)||(!m.standalone&&institution)))e.login=true
+  if(m.standalone)e.institution=institution
+ }
  if(m.op==='live')return [host,e]
  function natureExcerpt(doi,title,standalone){
   if(location.hostname!=='www.nature.com'||!/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(doi))return ''
@@ -106,6 +114,19 @@ export async function inPage(m){
  if(db==='wiley'){
   p.fullAccess=/full access/i.test(text)
   e.tf=!!find(/\/doi\/(?:e?pdf|pdfdirect)\//)
+  if(m.standalone){
+   // An institutional sign-in button alone does not establish entitlement.
+   const labels=text.replace(/\b(?:get|request|purchase|buy|no|without)\s+full access\b/ig,'')
+   p.fullAccess=/\bfull access\b/i.test(labels)
+   e.full=p.fullAccess||/access provided by.*tsinghua|brought to you by.*tsinghua|open access|清华大学提供/i.test(labels.slice(0,3500))
+   e.tf=links.some(a=>{
+    try{
+     const u=new URL(a.href)
+     const path=decodeURIComponent(u.pathname).toLowerCase()
+     return u.origin===origin&&!u.username&&!u.password&&['pdf','pdfdirect','epdf'].some(k=>path==='/doi/'+k+'/'+doi)
+    }catch{return false}
+   })
+  }
   url=origin+'/doi/pdfdirect/'+escaped+'?download=true'
  }else if(db==='sciencedirect'){
   p.pii=m.pii||location.pathname.match(/\/pii\/([a-z0-9]+)/i)?.[1]
@@ -156,8 +177,28 @@ export async function inPage(m){
   url=find(/^https:\/\/media\.proquest\.com\/media\/hms\/(PFT|OBJ)\//i)
   e.anchor=!!url
  }else if(db==='ebsco'){
-  url=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/.*cds\/retrieve\?/i.test(u))
+  url=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/(?:[^?#]*\/)?cds\/retrieve\?/i.test(u))
   p.hasRecord=matches;e.cds=!!url
+  if(m.standalone){
+   // A resolver can land on a record instead of the reader. Only follow a
+   // unique visible same-site viewer link from a confirmed record.
+   const record=host==='research.ebsco.com'&&location.pathname.match(/\/details?\/([^/]+)\/?$/i)?.[1]
+   const candidates=record&&!reader&&matches&&!challenge&&!e.denied&&!e.search&&!e.login&&
+    (actual===doi||norm(heading)===title&&title.length>=12)?links.filter(a=>{
+     try{
+      const u=new URL(a.href)
+      const id=u.pathname.match(/\/viewer\/pdf\/([^/]+)\/?$/i)?.[1]
+      return u.origin===origin&&!u.username&&!u.password&&id===record&&a.getClientRects().length
+     }catch{return false}
+    }):[]
+   const targets=new Set(candidates.map(a=>a.href))
+   e.viewer=targets.size===1
+   if(m.op==='ebscoViewer'){
+    if(!e.viewer||url)return false
+    location.assign(candidates[0].href)
+    return true
+   }
+  }
  }else if(db==='sage'){
   for(const sc of document.scripts){
    const hit=sc.textContent.match(/\/storage\/sage\/journal\/[^"'\\\s]+\.pdf/i)

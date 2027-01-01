@@ -150,7 +150,7 @@ export class Library {
    await this.io.tabs.remove(id).catch(()=>{})
  }
  async capture(row,p,c,info,e,signal,attempt){
-  const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title}
+  const job={db:p.db,doi:row.doi,pii:info.pii,title:row.title,host:c.host}
   let open=()=>this.exec(row,'startPDF',job)
   if(nativeSites.has(p.db)){
    const link=await this.exec(row,'target',{host:c.host})
@@ -169,6 +169,21 @@ export class Library {
     return open()
    },signal)
    if(res.bytes&&res.path&&!res.fault)await this.closePDF(row,p,job,c.host,signal)
+   // A real challenge on the paper's own PDF tab counts as a login event,
+   // not a failed transfer. Never inspect unrelated or pre-existing tabs.
+   if(p.db==='wiley'&&res.fault==='no_file'&&p.pdfTab!==undefined&&!signal.aborted){
+    const id=p.pdfTab
+    const child=await this.io.tabs.get(id).catch(()=>null)
+    if(child?.windowId===this.windowId&&child.openerTabId===p.tab&&!child.pinned&&!child.incognito&&
+       !child.pendingUrl&&safePaper(child.url,'wiley',c.host,row)){
+     const [result]=await this.io.scripting.executeScript({target:{tabId:id},world:'ISOLATED',func:inPage,
+      args:[{op:'live',doi:row.doi,title:row.title,standalone:true}]}).catch(()=>[])
+     const [host,state]=result?.result||[]
+     if(!signal.aborted&&p.pdfTab===id&&host===c.host&&!state?.wrong&&(state?.challenge||state?.login&&!state.full)){
+      return this.report(row,'verify','请在 Wiley PDF 页完成登录或验证，再点「继续」')
+     }
+    }
+   }
   }finally{
    stop?.()
    delete p.pdfTab
@@ -204,6 +219,7 @@ export class Library {
   }
   const start=Date.now()
   let shown=false,challengeAt=0,withoutArticle=0,missingAt=0,natureAt=0
+  let readerAt=0,wileyAt=0,openedViewer=false
   while(Date.now()-start<65000){
    signal.throwIfAborted()
    if(!p.db){
@@ -266,7 +282,17 @@ export class Library {
    }
    if(!e.matches){
     withoutArticle ||= Date.now()
-    if(Date.now()-withoutArticle>12000)return report('waiting','尚未匹配到该文献，请查看原页')
+    if((p.db==='ebsco'||p.db==='wiley')&&!shown&&Date.now()-withoutArticle>=2500){
+     await this.focus(row.doi)
+     shown=true
+    }
+    if(Date.now()-withoutArticle>12000){
+     if((p.db==='ebsco'||p.db==='wiley')&&e.login){
+      await this.focus(row.doi)
+      return report('verify',gate)
+     }
+     return report('waiting','尚未匹配到该文献，请查看原页')
+    }
     await delay(700);continue
    }
    if(!row.title)row.title=clean(await this.exec(row,'title'))
@@ -274,10 +300,37 @@ export class Library {
    if(!row.author&&e.author)row.author=e.author
    if(!row.year&&e.year)row.year=Number(e.year)
    if(compareLocal&&p.db!=='nature')return report('manual','官网比对只支持 Nature 文章')
+   if(p.db==='ebsco'&&!e.cds){
+    if(!readerAt){
+     readerAt=Date.now()
+     report('busy','等待 EBSCO 阅读器加载 PDF 资源')
+    }
+    const elapsed=Date.now()-readerAt
+    if(e.viewer&&!openedViewer&&elapsed<30000){
+     signal.throwIfAborted()
+     openedViewer=await this.exec(row,'ebscoViewer')
+     if(openedViewer){withoutArticle=0;readerAt=0;await delay(650);continue}
+    }
+    if(!shown&&elapsed>=2500){await this.focus(row.doi);shown=true}
+    if(elapsed<30000){await delay(650);continue}
+    if(e.login)return report('verify',gate)
+    return report('waiting','EBSCO 阅读器未加载 PDF 资源，请在原页打开全文后继续')
+   }
    const native=p.db==='wiley'||p.db==='sciencedirect'
    if(native){
     const available=p.db==='wiley'?info.fullAccess||(e.full&&e.tf):info.viewPdfLinks?.length
     if(!available){
+     if(p.db==='wiley'){
+      if(!wileyAt){
+       wileyAt=Date.now()
+       report('busy','等待 Wiley 确认本篇全文权限')
+      }
+      const elapsed=Date.now()-wileyAt
+      if(!shown&&elapsed>=2500){await this.focus(row.doi);shown=true}
+      if(elapsed<20000){await delay(750);continue}
+      if(e.login)return report('verify','请在 Wiley 原页完成机构登录后继续')
+      return report('waiting',e.institution?'Wiley 仅显示机构入口，未确认本篇全文权限':'Wiley 未确认本篇全文权限或匹配的 PDF 入口')
+     }
      if(!shown){await this.focus(row.doi);shown=true}
      withoutArticle ||= Date.now()
      if(!e.login&&Date.now()-withoutArticle<6000){await delay(750);continue}
@@ -301,7 +354,7 @@ export class Library {
     await this.focus(row.doi)
     return report('verify','PNAS 未显示全文权限，请在原页通过 institution 登录后继续')
    }
-   if(e.login&&!e.full&&!e.nature&&!e.springer&&!e.oxford&&!e.pnas)return report('verify',gate)
+   if(e.login&&!e.full&&!e.nature&&!e.springer&&!e.oxford&&!e.pnas&&!(p.db==='ebsco'&&e.cds))return report('verify',gate)
    signal.throwIfAborted()
    if(this.automatic?.allowed&&nativeSites.has(p.db)){
     // Some platforms render the link after the article metadata.
@@ -321,6 +374,7 @@ export class Library {
     return report('verify','出版商返回网页或访问限制，请在原页确认全文权限后继续')
    }
    if(bytes)return {bytes,excerpt:e.natureExcerpt}
+   if(p.db==='ebsco')return report('waiting','已检测到 EBSCO 资源，但未读到完整 PDF，请检查原页','incomplete_pdf')
    return report('manual','未取得完整 PDF，请检查原页的全文入口','incomplete_pdf')
   }
   report('waiting','页面超时，请检查原页','timeout')

@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.4'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.3.5'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -559,10 +559,10 @@ test('Only consecutive identical faults on one provider pause it, with both row 
  assert.equal(rows[10].state,'verified')
  assert.equal((await simulateBatch([ok]))[0].state,'verified')
 })
-test('Authentication and missing permissions block only the affected provider, a single exception does not',async()=>{
+test('One challenge or exception does not block a provider, missing permissions do',async()=>{
  const rows=await simulateBatch([['a','verify'],['b','manual','permission'],['c','throw'],['c','verified'],['a','verified'],['b','verified']])
  assert.equal(rows[3].state,'verified')
- assert.match(rows[4].note,/P1 需要登录/)
+ assert.equal(rows[4].state,'verified')
  assert.match(rows[5].note,/P2 需检查下载授权/)
 })
 test('A previous provider is not carried over when Alma needs verification',async()=>{
@@ -841,4 +841,135 @@ test('A matched Nature web page with no PDF never enters the saved-file queue',a
  info.login=true
  await lib.run(row,signal)
  assert.equal(seen.at(-1).state,'verify')
+})
+
+test('Three consecutive authentication prompts pause only that platform, per batch',async()=>{
+ const login=['ebsco','verify'],ok=['ebsco','verified'],other=['wiley','verified']
+ const rows=await simulateBatch([login,login,ok,login,other,login,other,login,ok,other])
+ assert.deepEqual(rows.map(r=>r.state),['verify','verify','verified','verify','verified','verify','verified','verify','waiting','verified'])
+ assert.match(rows[8].note,/P4、P6、P8.*3 篇需要登录/)
+ assert.equal((await simulateBatch([login,login,ok]))[2].state,'verified')
+ const fail=['ebsco','manual','readback']
+ const interrupted=await simulateBatch([fail,login,fail,login,login,['ebsco','waiting'],login,ok])
+ assert.deepEqual(interrupted.map(r=>r.state),['manual','verify','manual','verify','verify','waiting','verify','verified'])
+})
+// Advance just the polling loop, with real inPage inspection and a mocked tab.
+function delayedArticle(t,db,body){
+ const old={location:globalThis.location,document:globalThis.document,performance:globalThis.performance,
+  setTimeout:globalThis.setTimeout}
+ const now=Date.now
+ t.after(()=>{Object.assign(globalThis,old);Date.now=now})
+ const host=db==='wiley'?'journal.onlinelibrary.wiley.com':'research.ebsco.com'
+ let clock=1000
+ Date.now=()=>clock
+ globalThis.setTimeout=(cb,ms)=>{clock+=ms;cb()}
+ globalThis.location=new URL('https://'+host+(db==='wiley'?'/doi/'+doi:'/c/abc/viewer/pdf/record'))
+ globalThis.document={title,links:[],body:{innerText:body},querySelector:()=>null}
+ globalThis.performance={getEntriesByType:()=>[]}
+ const row={title,doi},ctl=new AbortController()
+ const io={tabs:{onCreated:event(),onRemoved:event(),onDetached:event(),get:async()=>({windowId:4}),update:async()=>{}},
+  scripting:{executeScript:async({func,args})=>[{result:await func(...args)}]}}
+ const lib=new Library(4,updateRow,io,{allowed:true})
+ lib.pages.set(doi,{tab:5,db})
+ return {lib,row,ctl,run:()=>lib.run(row,ctl.signal),elapsed:()=>clock-1000}
+}
+test('EBSCO waits for the reader before fetching, even with a generic sign-in link',async t=>{
+ const {lib,run,elapsed}=delayedArticle(t,'ebsco','Sign in through your institution')
+ const link='https://content.ebscohost.com/cds/retrieve?paper=test'
+ performance.getEntriesByType=()=>elapsed()<8000?[{name:'https://unrelated.example/cds/retrieve?paper=test'}]:[{name:link}]
+ const old=globalThis.fetch
+ t.after(()=>{globalThis.fetch=old})
+ let calls=0
+ globalThis.fetch=async(url,options)=>{
+  calls++;assert.equal(url,link);assert.equal(options.credentials,'omit')
+  return new Response('%PDF-demo')
+ }
+ const result=await run()
+ assert.ok(elapsed()>=8000)
+ assert.equal(calls,1)
+ assert.equal(new TextDecoder().decode(result.bytes),'%PDF-demo')
+})
+test('EBSCO does not fetch a missing resource and respects pause during polling',async t=>{
+ const {lib,row,run,elapsed,ctl}=delayedArticle(t,'ebsco',title)
+ lib.collect=()=>assert.fail('reader has no PDF yet')
+ await run()
+ assert.equal(row.state,'waiting')
+ assert.match(row.note,/未加载 PDF/)
+ assert.ok(elapsed()>=30000)
+ performance.getEntriesByType=()=>{ctl.abort();return []}
+ await assert.rejects(run(),{name:'AbortError'})
+})
+test('EBSCO only follows one same-record PDF viewer link after rechecking the page',async t=>{
+ delayedArticle(t,'ebsco',title)
+ const origin='https://research.ebsco.com'
+ let dest
+ globalThis.location={origin,protocol:'https:',hostname:'research.ebsco.com',pathname:'/c/abc/details/r1',assign:x=>dest=x}
+ const link=s=>({href:s,getClientRects:()=>[{}]})
+ const url=origin+'/c/abc/viewer/pdf/r1'
+ const check=()=>inPage({doi,title,op:'ebscoViewer',standalone:true})
+ for(const href of [url+'2',url.replace('research.ebsco.com','elsewhere.example')]){
+  document.links=[link(href)]
+  assert.equal(await check(),false)
+ }
+ document.links=[link(url),link(url+'?other')]
+ assert.equal(await check(),false)
+ document.links=[link(url)]
+ document.querySelector=()=>({content:doi+'2'})
+ assert.equal(await check(),false)
+ document.querySelector=()=>null
+ assert.equal(await check(),true)
+ assert.equal(dest,url)
+})
+test('EBSCO truncated headings are confined to PDF readers and cannot override a conflicting DOI',async t=>{
+ delayedArticle(t,'ebsco','')
+ const task={title:title+' expanded observations and limitations',doi,op:'inspect',standalone:true}
+ assert.equal((await inPage(task))[2].matches,true)
+ location.pathname='/search'
+ assert.equal((await inPage(task))[2].matches,false)
+ location.pathname='/viewer/pdf/r1'
+ document.querySelector=()=>({content:doi+'2'})
+ assert.equal((await inPage(task))[2].wrong,true)
+})
+test('Wiley waits for institution recognition then uses same-subdomain pdfdirect exactly once',async t=>{
+ const {lib,run,elapsed}=delayedArticle(t,'wiley','Access through Tsinghua University')
+ Object.defineProperty(document.body,'innerText',{get:()=>elapsed()<9000?'Access through Tsinghua University':'Full Access'})
+ const opened=[]
+ document.body.append=()=>{}
+ document.createElement=()=>({click(){opened.push(this.href)},remove(){}})
+ lib.automatic.capture=async(job,open)=>{
+  assert.ok(elapsed()>=9000)
+  assert.equal(await open(),true)
+  return {bytes:sample().bytes,path:'Test/example.pdf'}
+ }
+ assert.ok((await run()).saved)
+ assert.deepEqual(opened,[location.origin+'/doi/pdfdirect/'+doi+'?download=true'])
+ assert.equal(startPublisher({...wiley,host:'other.onlinelibrary.wiley.com'}),false)
+})
+test('Wiley separates unresolved institution labels, unrelated PDFs and actual login prompts',async t=>{
+ const {row,run,elapsed,lib}=delayedArticle(t,'wiley','Access through Tsinghua University')
+ lib.capture=()=>assert.fail('no matching access')
+ document.links=[{href:location.origin+'/doi/pdf/'+doi}]
+ await run()
+ assert.equal(row.state,'waiting')
+ assert.ok(elapsed()>=20000)
+ document.body.innerText='Access provided by Tsinghua University'
+ document.links=[{href:location.origin+'/doi/pdf/'+doi+'2'}]
+ await run()
+ assert.equal(row.state,'waiting')
+ document.body.innerText='Get full access'
+ await run()
+ assert.equal(row.state,'waiting')
+ document.body.innerText='Institutional login'
+ await run()
+ assert.equal(row.state,'verify')
+})
+test('Wiley PDF challenge stays open and counts as verification only for this article',async()=>{
+ for(const same of [true,false]){
+  const {row,capture,pdf,live,closed}=tabFixture()
+  if(!same)pdf.url=pdf.url.replace(doi,doi+'2')
+  live[1]={challenge:true}
+  await capture(()=>({fault:'no_file',message:'no file'}))
+  assert.equal(row.state,same?'verify':'manual')
+  assert.deepEqual(closed,[])
+ }
 })
