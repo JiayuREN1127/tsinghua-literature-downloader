@@ -76,6 +76,15 @@ export async function inPage(m){
   author:meta('citation_author').slice(0,120),year:meta('citation_publication_date').match(/\b(?:19|20)\d\d\b/)?.[0],
   full:access||/open access/i.test(head)}
  if(m.standalone&&db==='ebsco')e.reader=!!reader
+ // Rediscovery needs stronger evidence than a prefix in an owned viewer.
+ // Never use search text, timing entries or the opener alone as identity.
+ let identified=false
+ if(reader&&host==='research.ebsco.com'&&!location.port&&!e.wrong){
+  const id=location.pathname.match(/\/viewer\/pdf\/([\w.-]{1,96})\/?$/i)?.[1]
+  const exact=title.length>=12&&[heading,document.title].some(s=>
+   norm(s.replace(/\s*[-|–—:]\s*EBSCO.*$/i,''))===title)
+  identified=!!id&&(actual===doi||exact||id===m.record&&shortened)
+ }
  if(db==='wiley'){
   const institution=/access through\s+tsinghua university/i.test(head)
   if(!/full access/i.test(text)&&(/get access to the full version|institutional login|log in via your institution/i.test(head)||(!m.standalone&&institution)))e.login=true
@@ -86,6 +95,7 @@ export async function inPage(m){
    let path=''
    try{path=decodeURIComponent(location.pathname).toLowerCase()}catch{}
    const reader=path.match(/^\/doi\/(?:epdf|pdf|pdfdirect)\/(.+)$/)
+   e.wileyPreview=!!reader
    if(reader){
     e.wrong ||= reader[1]!==doi
     e.matches=!e.wrong
@@ -98,22 +108,25 @@ export async function inPage(m){
      return !u.username&&!u.password&&u.origin===origin&&decodeURIComponent(u.pathname).toLowerCase()==='/doi/'+type+'/'+doi
     }catch{return false}
    }
-   if(reader&&e.matches&&!challenge&&!e.denied){
+   identified=!!reader&&e.matches&&!location.port
+   let download
+   if(identified&&!challenge&&!e.denied){
     const controls=[...links,...(document.querySelectorAll?.('button,[role="button"],[role="link"]')||[])]
-    e.wileyReader=controls.some(a=>{
-     if(!visible(a))return false
+    download=controls.find(a=>{
+     if(!visible(a)||typeof a.click!=='function')return false
      const label=[a.innerText,a.textContent,a.getAttribute?.('aria-label'),a.getAttribute?.('title')].join(' ')
      if(!/\bdownload\s*(?:the\s+)?pdf\b|下载\s*PDF/i.test(label))return false
-     return !a.href||same(a,'pdfdirect')||same(a,'pdf')||same(a,'epdf')
+     const link=a.closest?.('a[href]')||a
+     return !link.href||same(link,'pdfdirect')||same(link,'pdf')||same(link,'epdf')
     })
+    e.wileyReader=!!download
     if(e.wileyReader)e.full=true
    }
    if(m.op==='readerPDF'){
     if(!e.wileyReader||host!==m.host||location.port||!/^10\.\d{4,9}\/[^\s?#\\]+$/.test(doi)||
        doi.split('/').some(s=>!s||s==='.'||s==='..'))return false
-    // Follow Wiley's native download route in this tab, never an arbitrary
-    // control URL. A file response leaves the existing reader in place.
-    location.assign(origin+'/doi/pdfdirect/'+m.doi.split('/').map(encodeURIComponent).join('/')+'?download=true')
+    // Preserve the reader's own handlers, session and signed parameters.
+    download.click()
     return true
    }
    const viewer=!reader&&matches&&!challenge&&!e.denied&&links.find(a=>same(a,'epdf')&&visible(a))
@@ -125,6 +138,8 @@ export async function inPage(m){
    }
   }
  }
+ if(m.op==='readerMatch'&&(!identified||db!==m.db||!m.standalone))return 0
+ if(m.boundReader&&(!identified||db!==m.db))return m.op==='inspect'?[c,{},{wrong:true,readerChanged:true}]:null
  if(m.op==='live')return [host,e]
  function natureExcerpt(doi,title,standalone){
   if(location.hostname!=='www.nature.com'||!/^10\.1038\/d41586-\d{3}-\d{5}-[a-z0-9]$/i.test(doi))return ''
@@ -394,6 +409,7 @@ export async function inPage(m){
   p.pdfUrl=!!url
   if(document.querySelector('terms-and-conditions-pharos-button'))e.challenge=true
  }
+ if(m.op==='readerMatch')return !challenge&&!e.denied&&!e.ebscoError&&(e.wileyReader||e.cds)?2:1
  if(m.op==='inspect')return [c,p,e]
  // Only a user click in the Mac queue requests the article's own link.
  // The extension opens it in Chrome. No URL is forwarded to the native host.

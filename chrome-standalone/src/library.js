@@ -66,6 +66,44 @@ export class Library {
   }
   return page
  }
+ // On retry a publisher may have moved the article into a separate
+ // reader, or the queue may have been reloaded. Only borrow a unique
+ // confirmed reader. A borrowed tab is never ours to close or redirect.
+ async resumePage(row,childrenOnly=false){
+  const p=await this.owned(row.doi)
+  const db=p?.db||row.provider,tabs=this.io.tabs
+  if(!tabs.query||!['ebsco','wiley'].includes(db)||(!p&&!['waiting','manual','verify'].includes(row.state)))return p
+  const url=db==='ebsco'?['https://research.ebsco.com/*/viewer/pdf/*','https://research.ebsco.com/viewer/pdf/*']:
+   ['https://*.onlinelibrary.wiley.com/doi/epdf/*','https://*.onlinelibrary.wiley.com/doi/pdf/*']
+  const eligible=t=>{
+   if(!t||!Number.isInteger(t.id)||t.windowId!==this.windowId||t.pinned||t.incognito||t.pendingUrl||t.discarded)return false
+   if(childrenOnly&&t.id!==p?.tab&&(!p||t.openerTabId!==p.tab))return false
+   for(const v of this.pages.values())if(v!==p&&(v.tab===t.id||v.pdfTab===t.id))return false
+   try{
+    const u=new URL(t.url)
+    if(db==='wiley')return /^\/doi\/e?pdf\//i.test(u.pathname)&&safePaper(u.href,db,u.hostname,row)
+    return u.origin==='https://research.ebsco.com'&&!u.username&&!u.password&&/\/viewer\/pdf\/[\w.-]{1,96}\/?$/i.test(u.pathname)
+   }catch{return false}
+  }
+  const candidates=await tabs.query({windowId:this.windowId,url}).catch(()=>[])
+  const hits=[]
+  for(const t of candidates.filter(eligible)){
+   const [v]=await this.io.scripting.executeScript({target:{tabId:t.id},world:'ISOLATED',func:inPage,
+    args:[{op:'readerMatch',standalone:true,db,doi:row.doi,title:row.title||row.doi,record:row.ebscoRecord}]}).catch(()=>[])
+   if(v?.result===1||v?.result===2)hits.push({t,rank:v.result})
+  }
+  if((this.pages.get(row.doi)||null)!==p)return this.owned(row.doi)
+  const best=hits.some(h=>h.rank===2)?hits.filter(h=>h.rank===2):hits
+  const hit=best.find(h=>h.t.id===p?.tab)||best.length===1&&best[0]
+  if(!hit)return best.length?false:p
+  const current=await tabs.get(hit.t.id).catch(()=>null)
+  if(!eligible(current)||current.url!==hit.t.url||(this.pages.get(row.doi)||null)!==p)return this.owned(row.doi)
+  const page=current.id===p?.tab?p:{tab:current.id,db,borrowed:true}
+  page.reader=true
+  page.releasable=false
+  this.pages.set(row.doi,page)
+  return page
+ }
  async focus(key){
   const p=await this.owned(key)
   if(!p)return false
@@ -76,7 +114,7 @@ export class Library {
   const p=await this.owned(key,true)
   if(p&&!signal?.aborted){
    this.pages.delete(key)
-   await this.io.tabs.remove(p.tab).catch(()=>{})
+   if(!p.borrowed)await this.io.tabs.remove(p.tab).catch(()=>{})
   }
  }
  // A manual file can be chosen long after the original query. Recheck the
@@ -96,9 +134,10 @@ export class Library {
   await this.release(row.doi,signal)
  }
  async exec(row,op,extra={}){
-  const p=await this.owned(row.doi)
+  const p=await this.owned(row.doi,!!this.pages.get(row.doi)?.borrowed)
   if(!p)throw Error('原页已关闭或移出下载窗口')
-  const m={op,standalone:true,doi:row.doi,title:row.title||row.doi,pii:row.pii,db:p.db,...extra}
+  const m={op,standalone:true,doi:row.doi,title:row.title||row.doi,pii:row.pii,db:p.db,
+   boundReader:!!p.borrowed,record:row.ebscoRecord,...extra}
   const func=op==='target'?articleTarget:op==='startPDF'?startPublisher:op==='title'?titleOfArticle:op==='link'?followArticleLink:inPage
   const args=op==='link'?[extra.link]:op==='title'?[]:[m]
   const v=await this.io.scripting.executeScript({target:{tabId:p.tab},world:'ISOLATED',func,args}).catch(()=>[])
@@ -223,10 +262,10 @@ export class Library {
    return page
   }finally{unlock()}
  }
- // Observe only an owned task page. A login banner disappearing is not
- // sufficient: require a matched article with positive access evidence.
+ // Automatic login monitoring considers only this task and its children.
  async recovered(row){
-  const p=await this.owned(row.doi)
+  const p=await this.resumePage(row,true)
+  if(p===false)return false
   if(!p?.db)return 'missing'
   const data=await this.exec(row,'inspect')
   if(!data||this.pages.get(row.doi)!==p)return false
@@ -240,6 +279,7 @@ export class Library {
   }
   if(p.authFailedAt!=null&&e.resourceAt<=p.authFailedAt)return false
   if(p.db==='ebsco'&&e.ebscoPage&&!e.cds)return !!e.ebscoStep
+  if(e.wileyPreview)return !!e.wileyReader
   if(e.login&&!e.full&&!e.cds&&!e.pnas&&!e.wileyReader)return false
   return !!(e.full||e.cds||e.wileyReader||info.fullAccess||info.viewPdfLinks?.length||
    e.nature||e.springer||e.oxford||e.pnas||e.anchor||e.tf||info.pdfUrl)
@@ -258,8 +298,9 @@ export class Library {
    row.checked=before.checked
    return false
   }
-  let p=await this.owned(row.doi)
+  let p=await this.resumePage(row)
   signal.throwIfAborted()
+  if(p===false)return report('waiting','同一篇文献有多个匹配的阅读器，请保留一个后继续')
   if(attempt.recoveredPage&&p!==attempt.recoveredPage)return report('verify','PNAS 原页已关闭或移出，点击继续可重新查询馆藏')
   if(p?.db){
    if(paused.has(p.db))return report(p.protected?'verify':'waiting',paused.get(p.db))
@@ -269,6 +310,7 @@ export class Library {
   if(p){
    p.releasable=false
    p.protected=false
+   if(p.reader)report('busy','复用已打开的文献阅读器')
   }else{
    report('busy','查询清华馆藏')
    p=await this.createPage(row,signal,attempt.tabs||5)
@@ -357,6 +399,11 @@ export class Library {
    }
    missingAt=0
    const [c,info,e]=data
+   if(e.readerChanged){
+    this.pages.delete(row.doi)
+    return report('waiting','阅读器已切换文献，请确认原页后继续')
+   }
+   if(e.reader||e.wileyPreview)p.reader=true
    if(!allowed(p.db,c.host,row.doi))return report('waiting','目标平台与馆藏不符，已暂停')
    const actual=providerFor(c.host)
    if(actual!==p.db){
@@ -365,7 +412,7 @@ export class Library {
    }
    if(actual==='ebsco'&&e.ebscoError){
     // Only a later submission may reload a previously observed error page.
-    if(p.failedPage!=null&&p.failedPage===e.ebscoError.page&&p.failedStatus===e.ebscoError.status&&!e.challenge&&!e.wrong){
+    if(!p.borrowed&&p.failedPage!=null&&p.failedPage===e.ebscoError.page&&p.failedStatus===e.ebscoError.status&&!e.challenge&&!e.wrong){
      const page=p.failedPage
      if(!await pace())return
      delete p.failedPage
@@ -392,6 +439,7 @@ export class Library {
      menuAt=withoutArticle=readerAt=0
      if(reset)continue
     }
+    if(e.ebscoRecord)row.ebscoRecord=e.ebscoRecord
     const step=e.ebscoStep
     if(!navigating&&step&&Date.now()-stageAt<15000){
      if(!await pace())return
@@ -408,7 +456,11 @@ export class Library {
     if(stage==='search'||navigating||e.ebscoOptions||menuAt){
      if(e.ebscoOptions&&!menuAt&&!step)menuAt=Date.now()
      if(Date.now()-stageAt<15000){await delay(500);continue}
-     if(navigating)return report('waiting','已选择 EBSCO 全文或详情入口，原页未跳转，请检查原页')
+     if(navigating){
+      const child=await this.resumePage(row,true)
+      if(child&&child!==p){p=child;continue}
+      return report('waiting','已选择 EBSCO 全文或详情入口，未确认阅读器，请检查原页')
+     }
      if(e.ebscoIssue==='ambiguous')return report('waiting','EBSCO 找到多条匹配结果，无法唯一确定本篇')
      if(e.ebscoIssue==='conflict')return report('waiting','EBSCO 搜索结果的 DOI 与清单不符')
      if(e.ebscoIssue==='missing')return report('waiting','EBSCO 搜索结果中未找到与本篇 DOI 或完整题名匹配的记录')
@@ -454,7 +506,7 @@ export class Library {
    }
    const native=p.db==='wiley'||p.db==='sciencedirect'
    if(native){
-    const available=p.db==='wiley'?e.wileyReader||info.fullAccess||(e.full&&e.tf):info.viewPdfLinks?.length
+    const available=p.db==='wiley'?(e.wileyPreview?e.wileyReader:info.fullAccess||e.full&&e.tf):info.viewPdfLinks?.length
     if(!available){
      if(p.db==='wiley'){
       if(e.login)return report('verify','请在 Wiley 原页完成机构登录后继续')
@@ -469,6 +521,7 @@ export class Library {
       }
       const elapsed=Date.now()-wileyAt
       if(elapsed<20000){await delay(750);continue}
+      if(e.wileyPreview)return report('waiting','Wiley 阅读器尚未显示可用的 Download PDF 按钮，请检查原页后继续')
       return report('waiting',e.institution?'Wiley 仅显示机构入口，未确认本篇全文权限':'Wiley 未确认本篇全文权限或匹配的 PDF 入口')
      }
      withoutArticle ||= Date.now()
@@ -477,6 +530,10 @@ export class Library {
     }
     if(!await ready())return
     if(this.automatic?.allowed)return this.capture(row,p,c,info,e,signal,attempt)
+    if(e.wileyReader){
+     const clicked=await this.exec(row,'readerPDF',{host:c.host})
+     return report('manual',clicked?'已点击 Wiley 下载按钮，保存后选「核验文件」':'下载按钮已变化，请检查阅读器后继续','manual_save')
+    }
     if(await this.native(row,p,c,info,signal))return report('manual','已请求打开出版商 PDF。保存后选「核验文件」','manual_save')
     return report('manual','请从原页打开 PDF，保存后选「核验文件」','manual_save')
    }

@@ -168,7 +168,7 @@ export function createBatch(signal,library,verify,update,options={}){
    if(usingEbsco)ebsco.leave()
    const page=library.pages.get(row.doi)
    if(page){
-    page.protected=signal.aborted||row.state==='verify'||attempt.fault==='manual_save'
+    page.protected=signal.aborted||row.state==='verify'||attempt.fault==='manual_save'||!!page.reader
     page.releasable=!page.protected
    }
   }

@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.3'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.4'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -980,19 +980,20 @@ test('Wiley reader with a file-size label can download without an access badge',
  globalThis.location={origin,protocol:'https:',hostname:new URL(origin).hostname,
   pathname:'/doi/epdf/'+doi,assign:url=>opened.push(url)}
  document.title='Viewer'
- document.links=[{href:origin+'/doi/pdfdirect/'+doi,innerText:'Download PDF • 651.9 KB',getClientRects:()=>[{}]}]
+ const href=origin+'/doi/pdfdirect/'+doi+'?publisher=preserved'
+ document.links=[{href,innerText:'Download PDF • 651.9 KB',getClientRects:()=>[{}],click(){opened.push(this.href)}}]
  lib.automatic.capture=async(job,open)=>{
   assert.equal(await open(),true)
   return {bytes:sample().bytes,path:'Test/example.pdf'}
  }
  assert.ok((await run()).saved)
- assert.deepEqual(opened,[origin+'/doi/pdfdirect/'+doi+'?download=true'])
+ assert.deepEqual(opened,[href])
  assert.equal(elapsed(),0)
 })
 test('Wiley reader rechecks the DOI, host, visible control and challenge at download time',async t=>{
  delayedArticle(t,'wiley','DETAILS')
  const origin=location.origin,host=location.hostname
- const a={innerText:'Download PDF',getClientRects:()=>[{}]}
+ const a={innerText:'Download PDF',getClientRects:()=>[{}],click(){assert.fail('unsafe control')}}
  document.links=[a]
  const open=()=>inPage({op:'readerPDF',host,standalone:true,doi,title})
  for(const bad of ['doi','label','hidden','disabled','challenge','denied','other','metadata','notReader','foreign']){
@@ -1019,7 +1020,7 @@ test('Wiley follows an observed same-article ePDF link once, then checks the rea
   pathname:'/doi/'+doi,assign:url=>{
    opened.push(url)
    location.pathname=new URL(url).pathname
-   document.links=[{innerText:'Download PDF',href:origin+'/doi/pdfdirect/'+doi,getClientRects:()=>[{}]}]
+   document.links=[{innerText:'Download PDF',getClientRects:()=>[{}],click(){opened.push('native')}}]
   }}
  const href=origin+'/doi/epdf/'+doi+'?saml_referrer'
  document.links=[{href,innerText:'PDF',getClientRects:()=>[{}]}]
@@ -1028,7 +1029,116 @@ test('Wiley follows an observed same-article ePDF link once, then checks the rea
   return {bytes:sample().bytes,path:'Test/example.pdf'}
  }
  assert.ok((await run()).saved)
- assert.deepEqual(opened,[href,origin+'/doi/pdfdirect/'+doi+'?download=true'])
+ assert.deepEqual(opened,[href,'native'])
+})
+function retryReader(t,db){
+ const ctx=delayedArticle(t,db,'DETAILS')
+ const {lib,row}=ctx
+ Object.assign(row,{provider:db,state:'waiting'})
+ if(db==='wiley')location.pathname='/doi/epdf/'+doi
+ const candidate={id:9,windowId:4,url:location.href,openerTabId:5}
+ const original={id:5,windowId:4,url:location.origin+'/article'}
+ const list=[candidate],removed=[],created=[]
+ const {tabs}=lib.io
+ tabs.query=async filter=>{
+  assert.equal(filter.windowId,4)
+  assert.ok(filter.url.every(u=>u.includes(db)&&!u.endsWith('.com/*')))
+  return list
+ }
+ tabs.get=async id=>[original,...list].find(t=>t.id===id)
+ tabs.remove=async id=>removed.push(id)
+ tabs.create=async spec=>{created.push(spec);throw Error('unexpected resolver')}
+ return {...ctx,candidate,list,removed,created}
+}
+test('Continue after queue reload uses the existing Wiley button once, without adopting tab ownership',async t=>{
+ const {lib,run,row,removed,created,ctl,candidate}=retryReader(t,'wiley')
+ lib.pages.clear()
+ delete candidate.openerTabId
+ let clicks=0
+ document.title='Reader'
+ document.querySelectorAll=()=>[{getAttribute:k=>k==='aria-label'?'Download PDF':null,
+  click(){clicks++},getClientRects:()=>[{}]}]
+ lib.automatic.capture=async(job,open)=>{
+  assert.equal(lib.pages.get(doi).tab,9)
+  assert.equal(await open(),true)
+  return {bytes:sample().bytes,path:'Test/example.pdf'}
+ }
+ assert.ok((await run()).saved)
+ assert.equal(clicks,1)
+ await lib.finish(row,{saved_file:'example.pdf'},false,ctl.signal)
+ assert.equal(lib.pages.has(doi),false)
+ assert.deepEqual([created,removed],[[],[]])
+})
+test('Wiley reader waits for a real button even with a full access badge',async t=>{
+ const {lib,run,row,elapsed}=retryReader(t,'wiley')
+ document.body.innerText='Full Access'
+ lib.automatic.capture=()=>assert.fail('reader must not synthesize pdfdirect')
+ await run()
+ assert.equal(row.state,'waiting')
+ assert.match(row.note,/Download PDF/)
+ assert.ok(elapsed()>=20000)
+ let clicks=0
+ document.links=[{innerText:'Download PDF',click(){clicks++},getClientRects:()=>[{}]}]
+ lib.automatic.allowed=false
+ await run()
+ assert.equal(clicks,1)
+ assert.equal(row.state,'manual')
+})
+test('EBSCO login child replaces the original article, keeps throttling and never opens a resolver',async t=>{
+ const {lib,row,ctl,removed,created}=retryReader(t,'ebsco')
+ document.title=title+' | EBSCOhost'
+ performance.getEntriesByType=type=>type==='resource'?[{name:'https://content.ebscohost.com/cds/retrieve?paper=test'}]:[]
+ assert.equal(await lib.recovered(row),true)
+ assert.equal(lib.pages.get(doi).tab,9)
+ const calls=[]
+ lib.collect=async()=>{calls.push('pdf');return sample().bytes}
+ assert.ok((await lib.run(row,ctl.signal,{ebscoRequest:async pdf=>{calls.push(pdf)}})).bytes)
+ assert.deepEqual(calls,[true,'pdf'])
+ await lib.release(doi)
+ assert.deepEqual([created,removed],[[],[]])
+})
+test('EBSCO recovery rejects conflicting DOI and truncated title without the confirmed record',async t=>{
+ const {lib,row,candidate}=retryReader(t,'ebsco')
+ lib.pages.clear()
+ row.title=title+' extended observations and limitations'
+ document.title=title+' extended...'
+ assert.equal(await lib.resumePage(row),null)
+ row.ebscoRecord='different'
+ assert.equal(await lib.resumePage(row),null)
+ row.ebscoRecord='record'
+ document.querySelector=()=>({content:doi+'2'})
+ assert.equal(await lib.resumePage(row),null)
+ document.querySelector=()=>null
+ assert.equal((await lib.resumePage(row)).tab,candidate.id)
+})
+test('Reader recovery excludes other windows, other tasks, pinned tabs and ambiguous matches',async t=>{
+ const {lib,row,run,list,candidate,created}=retryReader(t,'wiley')
+ lib.pages.clear()
+ for(const patch of [{pinned:true},{incognito:true},{discarded:true},{windowId:7},{pendingUrl:'https://example.org'},
+    {url:candidate.url+'x'},{url:'https://other.example/doi/epdf/'+doi}]){
+  list[0]={...candidate,...patch}
+  assert.equal(await lib.resumePage(row),null)
+ }
+ list[0]=candidate
+ lib.pages.set('other',{tab:9})
+ assert.equal(await lib.resumePage(row),null)
+ lib.pages.clear()
+ list.push({...candidate,id:10})
+ await run()
+ assert.match(row.note,/多个匹配/)
+ assert.deepEqual(created,[])
+})
+test('A reader changed during the download queue cannot be clicked or reloaded',async t=>{
+ const {lib,row,ctl}=retryReader(t,'wiley')
+ let clicks=0
+ document.links=[{innerText:'Download PDF',getClientRects:()=>[{}],click(){clicks++}}]
+ lib.automatic.capture=async(job,open)=>{
+  assert.equal(await open(),false)
+  return {fault:'no_link',message:'changed'}
+ }
+ await lib.run(row,ctl.signal,{beginTransfer:async()=>{location.pathname+='2'}})
+ assert.equal(clicks,0)
+ assert.equal(row.state,'manual')
 })
 test('A confirmed verification page immediately frees its worker without taking focus',async t=>{
  const {run,row,elapsed,lib}=delayedArticle(t,'wiley','Verify you are human')
