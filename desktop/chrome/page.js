@@ -240,7 +240,10 @@ export async function inPage(m){
   url=find(/^https:\/\/media\.proquest\.com\/media\/hms\/(PFT|OBJ)\//i)
   e.anchor=!!url
  }else if(db==='ebsco'){
-  const resource=performance.getEntriesByType('resource').slice().reverse().find(x=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/(?:[^?#]*\/)?cds\/retrieve\?/i.test(x.name))
+  const search=m.standalone&&host==='research.ebsco.com'&&/\/(?:search\/)?(?:advanced-)?results\/?$/i.test(location.pathname)
+  // A search page can contain the query title and resources from an earlier
+  // reader in this document. Neither identifies an article.
+  const resource=!search&&performance.getEntriesByType('resource').slice().reverse().find(x=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/(?:[^?#]*\/)?cds\/retrieve\?/i.test(x.name))
   url=resource?.name
   p.hasRecord=matches;e.cds=!!url
   if(m.standalone){
@@ -260,27 +263,124 @@ export async function inPage(m){
    }
    if(e.ebscoError){
     e.ebscoError.page=performance.timeOrigin
-    if(m.op==='ebscoViewer')return false
+    if(m.op==='ebscoViewer'||m.op==='ebscoStep')return false
     if(m.op==='pdf')return {ebscoError:e.ebscoError}
    }
-   // A resolver can land on a record instead of the reader. Only follow a
-   // unique visible same-site viewer link from a confirmed record.
-   const record=host==='research.ebsco.com'&&location.pathname.match(/\/details?\/([^/]+)\/?$/i)?.[1]
-   const candidates=record&&!reader&&matches&&!challenge&&!e.denied&&!e.search&&!e.login&&
-    (actual===doi||norm(heading)===title&&title.length>=12)?links.filter(a=>{
+   const detailPath=/\/(?:details?|view)\/([\w.-]{1,96})\/?$/i,viewerPath=/\/viewer\/pdf\/([\w.-]{1,96})\/?$/i
+   const detail=host==='research.ebsco.com'&&location.pathname.match(detailPath)?.[1]
+   if(search||detail){
+    const visible=a=>a.getClientRects?.().length&&!a.disabled&&a.getAttribute?.('aria-disabled')!=='true'&&
+     !a.closest?.('[hidden],[inert],[aria-hidden="true"]')&&a.checkVisibility?.({visibilityProperty:true,opacityProperty:true})!==false
+    const all=(root,selector)=>Array.from(root?.querySelectorAll?.(selector)||[]).filter(visible)
+    const label=a=>(a.innerText||a.textContent||'').trim()
+    const labels=a=>[label(a),a.getAttribute?.('aria-label'),a.getAttribute?.('title')].filter(Boolean)
+    const control='button,[role="button"],[role="menuitem"],[role="option"],[aria-haspopup]'
+    const accessButton=a=>!a.href&&!a.closest?.('a[href]')&&labels(a).some(t=>/^(?:access options\b|获取选项|访问选项|全文选项|存取選項)/i.test(t))
+    const pdfLabel=a=>labels(a).some(t=>/^(?:(?:view|open|read)\s+)?(?:pdf(?:\s+full\s*text)?|full\s*text\s*\(pdf\)|PDF\s*全文|全文\s*[\(（]PDF[\)）])$/i.test(t.trim()))
+    const pdfButton=a=>!a.href&&!a.closest?.('a[href]')&&!a.querySelector?.('a[href],button')&&pdfLabel(a)
+    const recordOf=(a,re)=>{
      try{
       const u=new URL(a.href)
-      const id=u.pathname.match(/\/viewer\/pdf\/([^/]+)\/?$/i)?.[1]
-      return u.origin===origin&&!u.username&&!u.password&&id===record&&a.getClientRects().length
-     }catch{return false}
-    }):[]
-   const targets=new Set(candidates.map(a=>a.href))
-   e.viewer=targets.size===1
-   if(m.op==='ebscoViewer'){
-    if(!e.viewer||url)return false
-    location.assign(candidates[0].href)
-    return true
+      if(u.origin!==origin||u.username||u.password)return
+      return u.pathname.match(re)?.[1]
+     }catch{}
+    }
+    const unique=items=>items.length===1?items[0]:null
+    let root=document,record=detail,detailLink
+    e.ebscoPage=search?'search':'detail'
+    if(search){
+     e.search=true
+     // A neighbouring result can carry its own full-text warning.
+     e.denied=/access denied/i.test(head)
+     const cards='article,[role="article"],[role="listitem"],li,[data-auto="result-item"],[data-auto="result"],[data-testid="result-item"]'
+     const titles='h2,h3,h4,[role="heading"],[data-auto="result-title"],[data-testid="result-title"]'
+     const details=links.filter(a=>visible(a)&&recordOf(a,detailPath))
+     const results=new Map()
+     let conflict=false
+     // Only consider result headings and detail anchors, never the query box,
+     // document title, or a PDF from another result.
+     for(const item of [...details,...all(document,titles)]){
+      if(item.closest?.('header[role="banner"],nav,[role="search"]'))continue
+      let card=item.closest?.(cards)
+      if(!card&&details.includes(item)){
+       for(let node=item.parentElement;node&&node!==document.body;node=node.parentElement){
+        if(details.some(a=>a!==item&&node.contains(a)))break
+        if(all(node,control).some(accessButton)){card=node;break}
+       }
+      }
+      if(!card&&!details.includes(item))continue
+      card ||= item
+      const anchors=details.filter(a=>a===card||card.contains(a))
+      const ids=new Set(anchors.map(a=>recordOf(a,detailPath)))
+      if(ids.size>1)continue
+      const named=title.length>=12&&[...labels(item),...anchors.flatMap(labels)].some(t=>norm(t)===title)
+      const values=[label(card),...all(card,'a[href]').map(a=>a.href)].join('\n').toLowerCase()
+      const dois=new Set((values.match(/10\.\d{4,9}\/[^\s?#"'<>]+/gi)||[]).map(v=>v.replace(/[.,;:)\]]+$/,'')))
+      if(dois.size&&(!dois.has(doi)||dois.size>1)){
+       if(named)conflict=true
+       continue
+      }
+      if(!named&&!dois.has(doi))continue
+      if(/no full text available|content is not available within/i.test(label(card)))continue
+      results.set(card,{card,anchor:anchors[0],id:[...ids][0],exact:dois.has(doi)})
+     }
+     const candidates=[...results.values()]
+     const exact=candidates.filter(v=>v.exact)
+     const hit=unique(exact.length?exact:candidates)
+     e.matches=p.hasRecord=!!hit
+     if(hit){
+      root=hit.card;record=hit.id;detailLink=hit.anchor
+     }else{
+      e.ebscoIssue=candidates.length?'ambiguous':conflict?'conflict':'missing'
+     }
+    }
+    const confirmed=search?e.matches:matches&&(actual===doi||norm(heading)===title&&title.length>=12)
+    if(confirmed&&!challenge&&!e.wrong&&!e.denied&&!url&&!location.port){
+     e.ebscoRecord=record
+     const controls=all(root,control)
+     const access=unique(controls.filter(accessButton))
+     const scopes=[root]
+     // React can render the menu outside the result. Follow only explicit
+     // ARIA associations or a same-origin viewer for the very same record.
+     if(access){
+      for(const attr of ['aria-controls','aria-owns']){
+       for(const id of (access.getAttribute(attr)||'').split(/\s+/)){
+        const menu=id&&document.getElementById(id)
+        if(menu&&visible(menu))scopes.push(menu)
+       }
+      }
+      if(access.id)for(const menu of all(document,'[aria-labelledby]')){
+       if(menu.getAttribute('aria-labelledby').split(/\s+/).includes(access.id))scopes.push(menu)
+      }
+     }
+     const viewers=links.filter(a=>{
+      if(!visible(a))return false
+      const id=recordOf(a,viewerPath)||(pdfLabel(a)&&recordOf(a,/\/(?:search\/)?view\/([\w.-]{1,96})\/?$/i))
+      return id&&(record?id===record:scopes.some(s=>s.contains(a)))&&a.href!==location.href
+     })
+     const viewer=unique([...new Set(viewers.map(a=>a.href))])
+     const pdf=unique([...new Set(scopes.flatMap(s=>all(s,control)).filter(pdfButton))])
+     const expanded=access?.getAttribute('aria-expanded')
+     const menuOpen=expanded==='true'||(expanded==null&&scopes.slice(1).some(s=>label(s)||all(s,control).length))
+     e.viewer=!!viewer
+     e.ebscoOptions=!!access||!!pdf
+     if(viewer)e.ebscoStep='viewer'
+     else if(!viewers.length&&pdf)e.ebscoStep='pdf'
+     else if(access&&!menuOpen&&!m.menuOpened)e.ebscoStep='options'
+     else if(detailLink&&(!access&&!m.menuOpened||m.fallback))e.ebscoStep='detail'
+     if(e.ebscoStep)e.login=false
+     if(m.op==='ebscoStep'||m.op==='ebscoViewer'){
+      if(m.op==='ebscoStep'&&m.expected!==record)return false
+      const step=m.op==='ebscoViewer'?'viewer':m.step
+      if(!step||step!==e.ebscoStep||(m.from&&m.from!==e.ebscoPage))return false
+      if(step==='options')access.click()
+      else if(step==='pdf')pdf.click()
+      else location.assign(step==='detail'?detailLink.href:viewer)
+      return true
+     }
+    }
    }
+   if(m.op==='ebscoViewer'||m.op==='ebscoStep')return false
   }
  }else if(db==='sage'){
   for(const sc of document.scripts){

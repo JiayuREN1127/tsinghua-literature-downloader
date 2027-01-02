@@ -239,6 +239,7 @@ export class Library {
     (e.pnasEvidence&~failed.evidence)))
   }
   if(p.authFailedAt!=null&&e.resourceAt<=p.authFailedAt)return false
+  if(p.db==='ebsco'&&e.ebscoPage&&!e.cds)return !!e.ebscoStep
   if(e.login&&!e.full&&!e.cds&&!e.pnas&&!e.wileyReader)return false
   return !!(e.full||e.cds||e.wileyReader||info.fullAccess||info.viewPdfLinks?.length||
    e.nature||e.springer||e.oxford||e.pnas||e.anchor||e.tf||info.pdfUrl)
@@ -305,11 +306,15 @@ export class Library {
    const waited=Date.now()-since
    start+=waited
    if(readerAt)readerAt+=waited
+   if(stageAt)stageAt+=waited
+   if(menuAt)menuAt+=waited
    return true
   }
   let start=Date.now()
   let withoutArticle=0,missingAt=0,natureAt=0
   let readerAt=0,wileyAt=0,openedViewer=false
+  let stage='',stageAt=0,menuAt=0,navigating=false
+  const stageFlags=()=>({menuOpened:!!menuAt,fallback:!!menuAt&&Date.now()-menuAt>=3000})
   while(Date.now()-start<65000){
    signal.throwIfAborted()
    if(!p.db){
@@ -344,7 +349,7 @@ export class Library {
     }
     await delay(500);continue
    }
-   const data=await this.exec(row,'inspect')
+   const data=await this.exec(row,'inspect',p.db==='ebsco'?stageFlags():{})
    if(!data){
     missingAt ||= Date.now()
     if(Date.now()-missingAt>14000)return report('verify',gate)
@@ -380,6 +385,36 @@ export class Library {
    }
    attempt.provider=row.provider=p.db=actual
    if(e.wrong||e.denied)return report('waiting',e.wrong?'实际 DOI 与清单不符':'未确认本机构访问权限')
+   if(p.db==='ebsco'&&e.ebscoPage&&!e.cds){
+    if(stage!==e.ebscoPage){
+     stage=e.ebscoPage;stageAt=Date.now();navigating=false
+     const reset=!!menuAt
+     menuAt=withoutArticle=readerAt=0
+     if(reset)continue
+    }
+    const step=e.ebscoStep
+    if(!navigating&&step&&Date.now()-stageAt<15000){
+     if(!await pace())return
+     const notes={options:'展开本篇 EBSCO 的 Access options',detail:'打开匹配的 EBSCO 详情页',
+      pdf:'选择本篇 EBSCO PDF 全文',viewer:'打开匹配的 EBSCO PDF 阅读器'}
+     report('busy',notes[step])
+     // Re-resolve the matching card and action after the request delay.
+     if(await this.exec(row,'ebscoStep',{step,from:stage,expected:e.ebscoRecord,...stageFlags()})){
+      if(step==='options')menuAt=Date.now()
+      else navigating=true
+     }
+     await delay(450);continue
+    }
+    if(stage==='search'||navigating||e.ebscoOptions||menuAt){
+     if(e.ebscoOptions&&!menuAt&&!step)menuAt=Date.now()
+     if(Date.now()-stageAt<15000){await delay(500);continue}
+     if(navigating)return report('waiting','已选择 EBSCO 全文或详情入口，原页未跳转，请检查原页')
+     if(e.ebscoIssue==='ambiguous')return report('waiting','EBSCO 找到多条匹配结果，无法唯一确定本篇')
+     if(e.ebscoIssue==='conflict')return report('waiting','EBSCO 搜索结果的 DOI 与清单不符')
+     if(e.ebscoIssue==='missing')return report('waiting','EBSCO 搜索结果中未找到与本篇 DOI 或完整题名匹配的记录')
+     return report('waiting','EBSCO 已匹配本篇，未找到可确认的 PDF 全文入口，请检查 Access options')
+    }
+   }
    if(p.db==='pnas'&&e.pnasIndex&&!p.followed&&/^10\.1073\/pnas\.[0-9a-z.-]+$/i.test(row.doi)){
     signal.throwIfAborted()
     p.followed=true

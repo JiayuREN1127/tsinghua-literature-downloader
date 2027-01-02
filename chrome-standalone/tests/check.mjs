@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.2'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.3'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1758,4 +1758,195 @@ test('A queued PNAS recovery cannot reopen a closed tab through Alma',async t=>{
  await lib.run(row,new AbortController().signal,{recoveredPage})
  assert.equal(row.state,'verify')
  assert.match(row.note,/已关闭或移出/)
+})
+
+// Test the serialized extension code with result cards, including a menu
+// mounted outside the result list and a title echoed in the browser tab.
+function ebscoResults(t){
+ const x=delayedArticle(t,'ebsco','')
+ const origin='https://research.ebsco.com',base=origin+'/c/test'
+ const paper={title:'Recent discoveries on the acquisition of the highest levels of human performance',doi:'10.1126/science.adt7790'}
+ const page=x.lib.pages.get(doi)
+ x.lib.pages.delete(doi)
+ Object.assign(x.row,paper)
+ x.lib.pages.set(paper.doi,page)
+ const opened=[],clicks=[]
+ function el(tag,text='',attrs={}){
+  const children=[]
+  const node={tag,children,innerText:text,href:attrs.href,id:attrs.id,
+   getAttribute:k=>attrs[k]??null,getClientRects:()=>node.hidden?[]:[{}],
+   add(...items){for(const item of items){children.push(item);item.parentElement=node}return node},
+   contains(item){return item===node||children.some(c=>c.contains(item))},
+   matches(s){return s.split(',').some(q=>q===tag||q==='a[href]'&&node.href||q==='[aria-labelledby]'&&attrs['aria-labelledby'])},
+   closest(s){return node.matches(s)?node:node.parentElement?.closest(s)},
+   querySelectorAll(s){return children.flatMap(c=>[...(c.matches(s)?[c]:[]),...c.querySelectorAll(s)])},
+   querySelector(s){return node.querySelectorAll(s)[0]},click(){clicks.push(text)}}
+  return node
+ }
+ const body=el('body','Sign in through your institution\n'+paper.title)
+ globalThis.document={title:paper.title+' - EBSCO',body,get links(){return body.querySelectorAll('a[href]')},
+  getElementById:id=>body.children.find(c=>c.id===id),
+  querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s)}
+ globalThis.location={protocol:'https:',hostname:'research.ebsco.com',origin,pathname:'/c/test/search/advanced-results',
+  assign(url){opened.push(url);location.pathname=new URL(url).pathname}}
+ const card=(id,name=paper.title,declared='')=>{
+  const anchor=el('a',name,{href:base+'/details/'+id})
+  const button=el('button','Access options',{'aria-controls':'menu-'+id})
+  const root=el('article',name+'\n'+declared).add(el('h3',name).add(anchor),button)
+  body.add(root)
+  return {root,button,anchor}
+ }
+ const call=(op,more={})=>inPage({op,standalone:true,db:'ebsco',...paper,...more})
+ const inspect=async more=>(await call('inspect',more))[2]
+ const step=async e=>call('ebscoStep',{step:e.ebscoStep,expected:e.ebscoRecord,from:e.ebscoPage})
+ return {...x,paper,opened,clicks,el,card,body,call,inspect,step,base}
+}
+test('EBSCO does not treat the search query or an old reader resource as an article',async t=>{
+ const {card,inspect,call,run,row,opened}=ebscoResults(t)
+ card('other','Another paper entirely')
+ performance.getEntriesByType=type=>type==='resource'?[{name:cds,responseStatus:403}]:[]
+ const e=await inspect()
+ assert.equal(e.matches,false)
+ assert.equal(e.cds,false)
+ assert.equal(e.ebscoError,undefined)
+ assert.equal(await call('pdf'),0)
+ await run()
+ assert.equal(row.state,'waiting')
+ assert.match(row.note,/搜索结果中未找到/)
+ assert.deepEqual(opened,[])
+})
+test('EBSCO uses the exact DOI to break a tie, but refuses a conflict or an unresolved duplicate',async t=>{
+ const {card,inspect,run,row,paper,opened,clicks}=ebscoResults(t)
+ const a=card('a',paper.title,paper.doi+'9')
+ assert.equal((await inspect()).ebscoIssue,'conflict')
+ a.root.innerText=paper.title
+ const b=card('b')
+ assert.equal((await inspect()).ebscoIssue,'ambiguous')
+ b.root.innerText=paper.title+'\nDOI: '+paper.doi.toUpperCase()
+ assert.equal((await inspect()).ebscoRecord,'b')
+ a.root.innerText=b.root.innerText
+ await run()
+ assert.match(row.note,/多条匹配结果/)
+ assert.deepEqual([opened,clicks],[[],[]])
+})
+test('EBSCO follows only the matched Access options menu through a real Library.run and PDF readback',async t=>{
+ const {lib,ctl,row,card,el,body,base,opened,paper}=ebscoResults(t)
+ const other=card('a','Another title')
+ const target=card('b')
+ const actions=[]
+ other.button.click=()=>actions.push('wrong menu')
+ target.button.click=()=>{
+  actions.push('options')
+  body.add(el('div','',{id:'menu-b'}).add(el('button','HTML full text'),
+   el('a','PDF Full Text',{href:base+'/viewer/pdf/b?session=private'})))
+ }
+ other.root.add(el('a','PDF',{href:base+'/viewer/pdf/a'}))
+ const old=globalThis.fetch
+ t.after(()=>{globalThis.fetch=old})
+ performance.getEntriesByType=type=>type==='resource'&&location.pathname.endsWith('/viewer/pdf/b')?[{name:cds}]:[]
+ globalThis.fetch=async url=>{assert.equal(url,cds);actions.push('fetch');return new Response('%PDF-example')}
+ const source=await lib.run(row,ctl.signal,{ebscoRequest:async pdf=>{actions.push(pdf?'pdf-permit':'permit')}})
+ assert.equal(row.doi,paper.doi)
+ assert.deepEqual(actions,['permit','options','permit','pdf-permit','fetch'])
+ assert.deepEqual(opened,[base+'/viewer/pdf/b?session=private'])
+ assert.equal(new TextDecoder().decode(source.bytes),'%PDF-example')
+})
+test('EBSCO rechecks the result after pacing and refuses swapped records, hidden, external and mismatched viewers',async t=>{
+ const {card,inspect,step,el,base,clicks,opened,body}=ebscoResults(t)
+ const a=card('r1')
+ const e=await inspect()
+ assert.equal(e.ebscoStep,'options')
+ assert.equal(e.login,false)
+ a.anchor.href=base+'/details/r2'
+ assert.equal(await step(e),false)
+ assert.deepEqual(clicks,[])
+ a.anchor.href=base+'/details/r1'
+ const hidden=el('a','PDF',{href:base+'/viewer/pdf/r1'})
+ hidden.hidden=true
+ a.root.add(hidden,el('a','PDF',{href:'https://example.org/viewer/pdf/r1'}),el('a','PDF',{href:base+'/viewer/pdf/other'}))
+ body.add(el('div','',{id:'menu-other'}).add(el('button','PDF')))
+ assert.equal((await inspect()).ebscoStep,'options')
+ document.title='Just a moment...'
+ assert.equal(await step(e),false)
+ document.title='Search Results'
+ performance.getEntriesByType=type=>type==='navigation'?[{responseStatus:429}]:[]
+ assert.equal(await step(e),false)
+ assert.deepEqual([opened,clicks],[[],[]])
+})
+test('EBSCO supports a linked PDF button but never clicks an unrelated menu item',async t=>{
+ const {card,body,el,inspect,step,clicks}=ebscoResults(t)
+ location.pathname='/c/test/search/results'
+ card('r1')
+ body.add(el('div','',{id:'menu-other'}).add(el('button','PDF')))
+ const target=el('button','View PDF')
+ body.add(el('div','',{id:'menu-r1'}).add(target))
+ const e=await inspect()
+ assert.equal(e.ebscoStep,'pdf')
+ assert.equal(await step(e),true)
+ assert.deepEqual(clicks,['View PDF'])
+})
+test('A menu without PDF falls back once to the correct EBSCO detail page and rechecks the viewer',async t=>{
+ const {card,body,el,base,lib,row,ctl,paper,opened,clicks}=ebscoResults(t)
+ const a=card('r1')
+ a.anchor.href=base+'/search/view/r1'
+ const assign=location.assign
+ location.assign=url=>{
+  assign(url)
+  if(url.endsWith('/search/view/r1')){
+   body.children.length=0
+   body.add(el('h1',paper.title),el('a','PDF',{href:base+'/viewer/pdf/r1'}))
+  }
+ }
+ performance.getEntriesByType=type=>type==='resource'&&location.pathname.endsWith('/viewer/pdf/r1')?[{name:cds}]:[]
+ lib.collect=async()=>new Uint8Array(8)
+ const source=await lib.run(row,ctl.signal,{ebscoRequest:async()=>{await new Promise(resolve=>setTimeout(resolve,60000))}})
+ assert.equal(source.bytes.length,8)
+ assert.deepEqual(opened,[base+'/search/view/r1',base+'/viewer/pdf/r1'])
+ assert.deepEqual(clicks,['Access options'])
+})
+test('EBSCO search keeps manual gates and pause effective while a matching record is available',async t=>{
+ const {lib,card,ctl,row,opened,clicks}=ebscoResults(t)
+ card('r1')
+ document.title='Just a moment...'
+ await lib.run(row,ctl.signal)
+ assert.equal(row.state,'verify')
+ document.title='Search results'
+ assert.equal(await lib.recovered(row),true)
+ await assert.rejects(lib.run(row,ctl.signal,{ebscoRequest:async()=>{ctl.abort()}}),{name:'AbortError'})
+ assert.deepEqual([opened,clicks],[[],[]])
+})
+test('EBSCO waits for delayed PDF options, including a record-bound search/view intermediate link',async t=>{
+ const {card,body,el,base,opened,lib,row,ctl,elapsed}=ebscoResults(t)
+ const a=card('target')
+ let clicked=0
+ a.button.click=()=>{
+  clicked++
+  a.button.hidden=true
+ }
+ const menu=el('div','',{id:'menu-target'})
+ const pdf=el('a','PDF',{href:base+'/search/view/target'})
+ pdf.getClientRects=()=>clicked&&elapsed()>=1500?[{}]:[]
+ body.add(menu.add(pdf))
+ const assign=location.assign
+ location.assign=url=>{
+  assign(url)
+  if(url.endsWith('/search/view/target'))location.pathname='/c/test/viewer/pdf/target'
+ }
+ performance.getEntriesByType=type=>type==='resource'&&location.pathname==='/c/test/viewer/pdf/target'?[{name:cds}]:[]
+ lib.collect=async()=>new Uint8Array(10)
+ const source=await lib.run(row,ctl.signal)
+ assert.equal(source.bytes.length,10)
+ assert.deepEqual(opened,[base+'/search/view/target'])
+ assert.equal(clicked,1)
+})
+test('EBSCO result with a heading and no record link can use its own menu, never a page-wide PDF',async t=>{
+ const {body,el,inspect,step,paper,base,clicks}=ebscoResults(t)
+ const box=el('article',paper.title).add(el('h3',paper.title),el('button','Access options'))
+ body.add(box,el('a','PDF',{href:base+'/viewer/pdf/other'}))
+ const e=await inspect()
+ assert.equal(e.ebscoStep,'options')
+ assert.equal(await step(e),true)
+ box.add(el('button','PDF Full Text'))
+ assert.equal(await step(await inspect({menuOpened:true})),true)
+ assert.deepEqual(clicks,['Access options','PDF Full Text'])
 })
