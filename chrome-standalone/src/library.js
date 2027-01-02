@@ -270,7 +270,7 @@ export class Library {
   const data=await this.exec(row,'inspect')
   if(!data||this.pages.get(row.doi)!==p)return false
   const [c,info,e]=data
-  if(e.ebscoError||!allowed(p.db,c.host,row.doi)||blocked(c)||!e.matches||e.challenge||e.denied||e.wrong)return false
+  if(e.ebscoError||e.ebscoTransit||!allowed(p.db,c.host,row.doi)||blocked(c)||!e.matches||e.challenge||e.denied||e.wrong)return false
   if(p.db==='pnas'){
    const failed=p.pnasRejected
    // Do not retry a rejected PDF solely because its old link is still present.
@@ -352,6 +352,18 @@ export class Library {
    if(menuAt)menuAt+=waited
    return true
   }
+  const handoff=async()=>{
+   const since=Date.now()
+   report('busy','等待前一篇 EBSCO 完成认证')
+   const reason=await attempt.beginEbscoAuth?.()
+   signal.throwIfAborted()
+   if(reason||paused.has('ebsco')){
+    report('waiting',reason||paused.get('ebsco'))
+    return false
+   }
+   start+=Date.now()-since
+   return pace()
+  }
   let start=Date.now()
   let withoutArticle=0,missingAt=0,natureAt=0
   let readerAt=0,wileyAt=0,openedViewer=false
@@ -381,10 +393,10 @@ export class Library {
        await this.release(row.doi,signal)
        return
       }
-      if(choice.db==='ebsco'&&!await pace())return
+      if(choice.db==='ebsco'&&!await handoff())return
       if(!await this.exec(row,'select',{index:choice.index,name:choice.name}))throw Error('馆藏链接已更新，请重新检查')
       attempt.provider=row.provider=p.db=choice.db
-      report('busy','确认文章与访问权限')
+      report('busy',choice.db==='ebsco'?'等待 EBSCO 认证回跳':'确认文章与访问权限')
      }else if(service[1]?.noHoldings||Date.now()-start>15000){
       return report('waiting','未匹配到覆盖该年份的支持平台，请查看馆藏原页')
      }
@@ -414,9 +426,15 @@ export class Library {
     // Only a later submission may reload a previously observed error page.
     if(!p.borrowed&&p.failedPage!=null&&p.failedPage===e.ebscoError.page&&p.failedStatus===e.ebscoError.status&&!e.challenge&&!e.wrong){
      const page=p.failedPage
-     if(!await pace())return
+     if(!await handoff())return
      delete p.failedPage
-     if(await this.exec(row,'ebscoRetry',{page,status:p.failedStatus})){await delay(650);continue}
+     const retry=await this.exec(row,'ebscoRetry',{page,status:p.failedStatus,resolver:resolver(row.doi)})
+     if(retry==='resolver'){
+      p.db=null
+      start=Date.now()
+      report('busy','按本篇 DOI 重新查询馆藏，等待 EBSCO 认证')
+     }
+     if(retry){await delay(650);continue}
     }
     return ebscoFailure(e.ebscoError)
    }
@@ -432,6 +450,15 @@ export class Library {
    }
    attempt.provider=row.provider=p.db=actual
    if(e.wrong||e.denied)return report('waiting',e.wrong?'实际 DOI 与清单不符':'未确认本机构访问权限')
+   if(actual==='ebsco'){
+    // The callback and the intermediate OpenURL form are not evidence
+    // of a completed login, even if they echo the requested title.
+    if(e.ebscoTransit){
+     if(e.login)return report('verify',gate)
+     await delay(500);continue
+    }
+    if(e.ebscoPage||e.reader||e.matches)attempt.endEbscoAuth?.()
+   }
    if(p.db==='ebsco'&&e.ebscoPage&&!e.cds){
     if(stage!==e.ebscoPage){
      stage=e.ebscoPage;stageAt=Date.now();navigating=false

@@ -36,6 +36,24 @@ export function ebscoGate(library,options,signal,paused){
  let limited=false
  const stop=new AbortController()
  const interrupted=AbortSignal.any([signal,stop.signal])
+ // OpenAthens returns through a shared EBSCO session. Spacing requests
+ // alone cannot keep concurrent redirects from replacing the return DOI.
+ const waiting=[]
+ let authenticating=false
+ interrupted.addEventListener('abort',()=>{
+  for(const resolve of waiting.splice(0))resolve(false)
+ },{once:true})
+ function acquireAuth(){
+  if(interrupted.aborted)return false
+  if(authenticating)return new Promise(resolve=>waiting.push(resolve))
+  authenticating=true
+  return true
+ }
+ function releaseAuth(){
+  const next=waiting.shift()
+  if(next)next(true)
+  else authenticating=false
+ }
  function read(key){
   try{
    const n=Number(globalThis.window?.localStorage.getItem('tld.ebsco.'+key))
@@ -79,5 +97,5 @@ export function ebscoGate(library,options,signal,paused){
    return permit||true
   }
  }
- return {pause,request,get limited(){return limited}}
+ return {pause,request,acquireAuth,releaseAuth,get limited(){return limited}}
 }

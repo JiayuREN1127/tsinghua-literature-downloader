@@ -262,6 +262,12 @@ export async function inPage(m){
   url=resource?.name
   p.hasRecord=matches;e.cds=!!url
   if(m.standalone){
+   const openurl=host==='openurl.ebsco.com'&&/\/openurl\/?$/i.test(location.pathname)
+   if(openurl){
+    const returned=new URLSearchParams(location.search).get('doi')?.trim().toLowerCase()
+    if(returned&&returned!==doi){e.wrong=true;e.matches=false}
+   }
+   e.ebscoTransit=openurl||/\/(?:callback|login|webauth|sso)(?:\/|$)/i.test(location.pathname)
    // Cross-origin timing may hide the status. Never infer a numeric status
    // from article text or forward a signed resource URL to the desk.
    if(resource)e.resourceAt=performance.timeOrigin+resource.startTime
@@ -273,9 +279,19 @@ export async function inPage(m){
     .some(s=>/^(?:403\s*[:\-]?\s*)?Forbidden[.!]?$/i.test(s?.trim())))e.ebscoError={source:'页面',status:'Forbidden'}
    if(m.op==='ebscoRetry'){
     if(!e.ebscoError||e.ebscoError.status!==m.status||challenge||e.wrong||!m.page||m.page!==performance.timeOrigin)return false
+    // A failed callback belongs to an earlier sign-in. A user retry must
+    // start a new handoff for this DOI, never replay that callback.
+    if(e.ebscoTransit){
+     const u=new URL(m.resolver,origin)
+     if(u.origin!=='https://'+alma||u.username||u.password||u.pathname!=='/view/uresolver/86THU_INST/openurl'||
+        u.searchParams.get('rft_id')!=='info:doi/'+m.doi)return false
+     location.replace(u.href)
+     return 'resolver'
+    }
     location.reload()
     return true
    }
+   if(e.ebscoTransit&&['ebscoStep','ebscoViewer','pdf'].includes(m.op))return false
    if(e.ebscoError){
     e.ebscoError.page=performance.timeOrigin
     if(m.op==='ebscoViewer'||m.op==='ebscoStep')return false

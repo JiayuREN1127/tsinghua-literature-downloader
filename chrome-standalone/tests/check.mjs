@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.5'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.6'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1611,10 +1611,13 @@ function spacedRequests(t,step=61000){
  let now=100000
  t.mock.method(Date,'now',()=>now+=step)
 }
-test('After warmup EBSCO opens five article tabs with only one concurrent PDF read',async t=>{
+test('Five EBSCO tabs serialize redirects but not reader work after warmup',async t=>{
  spacedRequests(t,1050)
- let index=0,reading=0,peak=0
- const opened=new Set(),sizes=[]
+ const timer=globalThis.setTimeout
+ t.mock.method(globalThis,'setTimeout',(fn,ms)=>timer(fn,ms===500?5:ms))
+ let index=0,reading=0,peak=0,auth=0,authPeak=0
+ const opened=new Set(),sizes=[],inspections=new Map()
+ const allSelected=Promise.withResolvers()
  const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4}),
   create:async()=>({windowId:4,id:++index}),remove:async id=>opened.delete(id)}}
  const lib=new Library(4,updateRow,io)
@@ -1624,14 +1627,24 @@ test('After warmup EBSCO opens five article tabs with only one concurrent PDF re
   if(op==='select'){
    opened.add(lib.pages.get(row.doi).tab)
    sizes.push(opened.size)
+   authPeak=Math.max(authPeak,++auth)
+   if(opened.size===5)allSelected.resolve()
    return true
   }
-  if(op==='inspect')return [{host:'research.ebsco.com'},{},{matches:true,reader:true,cds:true}]
+  if(op==='inspect'){
+   const count=inspections.get(row)||0
+   inspections.set(row,count+1)
+   if(!count)return [{host:'openurl.ebsco.com'},{},{matches:true,ebscoTransit:true}]
+   auth--
+   return [{host:'research.ebsco.com'},{},{matches:true,reader:true,cds:true}]
+  }
   assert.fail(op)
  }
- lib.collect=async()=>{
+ lib.collect=async row=>{
   peak=Math.max(peak,++reading)
-  await new Promise(resolve=>setTimeout(resolve,15))
+  // Keep the first reader open so subsequent auth flows can overlap its download.
+  if(row!==rows[0])await allSelected.promise
+  await new Promise(resolve=>setTimeout(resolve,5))
   reading--
   return new Uint8Array(20)
  }
@@ -1640,8 +1653,107 @@ test('After warmup EBSCO opens five article tabs with only one concurrent PDF re
   updateRow(row,'verified','ok')
  },updateRow,{ebscoInterval:1})
  assert.deepEqual(sizes,[1,1,2,3,4,5])
+ assert.deepEqual([authPeak,auth],[1,0])
  assert.equal(peak,1)
  assert.ok(rows.every(r=>r.state==='verified'))
+})
+test('EBSCO callback and OpenURL form never act as authenticated article evidence',async t=>{
+ delayedArticle(t,'ebsco',title)
+ const req={op:'inspect',standalone:true,db:'ebsco',doi,title}
+ const check=async path=>{
+  globalThis.location=new URL('https://openurl.ebsco.com/'+path)
+  return (await inPage(req))[2]
+ }
+ assert.equal((await check('callback?code=private')).ebscoTransit,true)
+ assert.equal((await check('c/x/openurl?doi='+doi)).ebscoTransit,true)
+ const wrong=await check('c/x/openurl?doi='+doi+'2')
+ assert.ok(wrong.wrong&&!wrong.matches)
+ assert.equal((await check('c/x/details/123')).ebscoTransit,false)
+ performance.getEntriesByType=k=>k==='navigation'?[{responseStatus:403}]:[]
+ const forbidden=await check('callback?code=private')
+ assert.equal(forbidden.ebscoError.status,403)
+ assert.doesNotMatch(JSON.stringify(forbidden),/private/)
+})
+test('Retry of a failed callback starts at Alma for the right DOI without replaying a login',async t=>{
+ const {resolver}=await load('routes.js')
+ const {lib,row,ctl}=delayedArticle(t,'ebsco','Forbidden')
+ let target='',reloads=0
+ globalThis.location={protocol:'https:',hostname:'openurl.ebsco.com',origin:'https://openurl.ebsco.com',
+  pathname:'/callback',replace:url=>{target=url},reload:()=>{reloads++}}
+ performance.timeOrigin=777
+ performance.getEntriesByType=k=>k==='navigation'?[{responseStatus:403}]:[]
+ const req={op:'ebscoRetry',standalone:true,db:'ebsco',doi,title,status:403,page:777}
+ for(const url of [resolver(doi+'2'),'https://example.org/',undefined]){
+  assert.equal(await inPage({...req,resolver:url}),false)
+ }
+ assert.equal(target,'')
+ await lib.run(row,ctl.signal)
+ assert.match(row.note,/403/)
+ const exec=lib.exec.bind(lib),calls=[]
+ lib.exec=async(r,op,m)=>{
+  if(!target)return exec(r,op,m)
+  calls.push(op)
+  if(op==='services')return [[{name:'EBSCO',index:0}],{}]
+  if(op==='select')return true
+  if(op==='inspect')return [{host:'research.ebsco.com'},{},{matches:true,reader:true,cds:true}]
+ }
+ lib.collect=async()=>new Uint8Array(20)
+ const batch=createBatch(ctl.signal,lib,async r=>updateRow(r,'verified','ok'),updateRow)
+ batch.add([row])
+ await batch.done
+ assert.equal(target,resolver(doi))
+ assert.equal(reloads,0)
+ assert.deepEqual(calls,['services','select','inspect'])
+ assert.equal(row.state,'verified')
+})
+test('EBSCO auth waits are FIFO and interrupted by pause or 429',async()=>{
+ for(const mode of ['finish','pause','limit']){
+  const ctl=new AbortController()
+  const gate=ebscoGate({}, {},ctl.signal,new Map())
+  assert.equal(await gate.acquireAuth(),true)
+  const order=[]
+  const a=gate.acquireAuth().then(ok=>{if(ok)order.push(1);return ok})
+  const b=gate.acquireAuth().then(ok=>{if(ok)order.push(2);return ok})
+  await Promise.resolve()
+  assert.deepEqual(order,[])
+  if(mode==='finish'){
+   gate.releaseAuth()
+   assert.equal(await a,true)
+   assert.deepEqual(order,[1])
+   gate.releaseAuth()
+   assert.equal(await b,true)
+   assert.deepEqual(order,[1,2])
+  }else{
+   if(mode==='pause')ctl.abort()
+   else gate.pause()
+   assert.deepEqual(await Promise.all([a,b]),[false,false])
+   assert.deepEqual(order,[])
+  }
+ }
+})
+test('Login or a thrown navigation frees auth, repeated 403 stops the next handoff, Wiley proceeds',async()=>{
+ const calls=[],events=[]
+ const {batch,rows,lib}=warmFixture(['ebsco','ebsco','ebsco','ebsco','ebsco','ebsco','wiley'],null,{tabs:7})
+ lib.run=async(row,signal,a)=>{
+  if(!a.admit(row.db))return
+  a.provider=row.db
+  if(row.id==='R0')return {bytes:1}
+  if(row.db==='wiley'){events.push('wiley');return {bytes:1}}
+  const reason=await a.beginEbscoAuth()
+  if(reason)return updateRow(row,'waiting',reason)
+  calls.push(row.id)
+  await new Promise(resolve=>setImmediate(resolve))
+  events.push(row.id)
+  if(row.id==='R1')return updateRow(row,'verify','manual')
+  if(row.id==='R2')throw Error('navigation failed')
+  a.fault='ebsco:403'
+  updateRow(row,'waiting','403')
+ }
+ batch.add(rows)
+ await batch.done
+ assert.equal(events[0],'wiley')
+ assert.deepEqual(calls,['R1','R2','R3','R4'])
+ assert.match(rows[5].note,/R3 和 R4/)
 })
 test('EBSCO PDF concurrency respects independent tab, global and platform limits',async t=>{
  spacedRequests(t)

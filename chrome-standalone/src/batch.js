@@ -154,7 +154,7 @@ export function createBatch(signal,library,verify,update,options={}){
  const done=new Promise(resolve=>{finish=resolve})
  const changed=()=>options.changed?.()
  async function process(row){
-  let transfer
+  let transfer,auth=false
   // A user can retry one paper on a paused site. Keep the pause in
   // force for every automatic follow-up, including the rest of this group.
   const paused=manual.delete(row)?new Map():policy.paused
@@ -167,6 +167,14 @@ export function createBatch(signal,library,verify,update,options={}){
    if(!accepted)attempt.deferred=true
    changed()
    return accepted
+  },async beginEbscoAuth(){
+   if(!auth)auth=await ebsco.acquireAuth()
+   signal.throwIfAborted()
+   return ebsco.limited?policy.paused.get('ebsco'):paused.get('ebsco')
+  },endEbscoAuth(){
+   if(!auth)return
+   auth=false
+   ebsco.releaseAuth()
   },pauseEbsco:ebsco.pause,async ebscoRequest(pdf){
    const permit=await ebsco.request(pdf?acquire:null)
    if(!permit)return policy.paused.get('ebsco')
@@ -187,6 +195,7 @@ export function createBatch(signal,library,verify,update,options={}){
    if(row.state!=='verified')update(row,'waiting',signal.aborted?'已暂停，原页保留':reason)
    attempt.fault='operation:'+error?.name+':'+error?.message
   }finally{
+   attempt.endEbscoAuth()
    transfer?.release()
    const page=library.pages.get(row.doi)
    if(page){
