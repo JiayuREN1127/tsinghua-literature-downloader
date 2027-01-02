@@ -1,3 +1,4 @@
+import {describeEbsco} from './ebsco.js'
 import {routes,providerFor,resolver} from './routes.js'
 import {inPage} from './page.js'
 import {startPublisher} from './saving.js'
@@ -107,6 +108,7 @@ export class Library {
  async collect(row,signal){
   const n=await this.exec(row,'pdf')
   try{
+   if(n?.ebscoError)return n
    if(n===-1)return {access:true}
    if(!Number.isSafeInteger(n)||n<5||n>300000000)return null
    const bytes=new Uint8Array(n)
@@ -229,7 +231,8 @@ export class Library {
   const data=await this.exec(row,'inspect')
   if(!data||this.pages.get(row.doi)!==p)return false
   const [c,info,e]=data
-  if(!allowed(p.db,c.host,row.doi)||blocked(c)||!e.matches||e.challenge||e.denied||e.wrong)return false
+  if(e.ebscoError||!allowed(p.db,c.host,row.doi)||blocked(c)||!e.matches||e.challenge||e.denied||e.wrong)return false
+  if(p.authFailedAt!=null&&e.resourceAt<=p.authFailedAt)return false
   if(e.login&&!e.full&&!e.cds&&!e.pnas&&!e.wileyReader)return false
   return !!(e.full||e.cds||e.wileyReader||info.fullAccess||info.viewPdfLinks?.length||
    e.nature||e.springer||e.oxford||e.pnas||e.anchor||e.tf||info.pdfUrl)
@@ -273,7 +276,31 @@ export class Library {
    }
    return true
   }
-  const start=Date.now()
+  const ebscoFailure=error=>{
+   attempt.provider=row.provider='ebsco'
+   const note=error.status===429&&attempt.pauseEbsco?
+    attempt.pauseEbsco(error.retryAt,error.source):describeEbsco(error)
+   p.failedPage=error.page
+   p.failedStatus=error.status
+   if(error.status===401&&error.source==='PDF')p.authFailedAt=error.failedAt
+   report(error.status===401?'verify':'waiting',note,'ebsco:'+error.status)
+  }
+  const pace=async(pdf=false)=>{
+   if(!attempt.ebscoRequest)return true
+   const since=Date.now()
+   report('busy',pdf?'等待 EBSCO 请求间隔和下载名额':'等待 EBSCO 请求间隔')
+   const reason=await attempt.ebscoRequest(pdf)
+   signal.throwIfAborted()
+   if(reason||paused.has('ebsco')){
+    report('waiting',reason||paused.get('ebsco'))
+    return false
+   }
+   const waited=Date.now()-since
+   start+=waited
+   if(readerAt)readerAt+=waited
+   return true
+  }
+  let start=Date.now()
   let withoutArticle=0,missingAt=0,natureAt=0
   let readerAt=0,wileyAt=0,openedViewer=false
   while(Date.now()-start<65000){
@@ -300,6 +327,7 @@ export class Library {
        await this.release(row.doi,signal)
        return
       }
+      if(choice.db==='ebsco'&&!await pace())return
       if(!await this.exec(row,'select',{index:choice.index,name:choice.name}))throw Error('馆藏链接已更新，请重新检查')
       attempt.provider=row.provider=p.db=choice.db
       report('busy','确认文章与访问权限')
@@ -322,6 +350,16 @@ export class Library {
    if(actual!==p.db){
     p.db=actual
     if(!admit(actual))return
+   }
+   if(actual==='ebsco'&&e.ebscoError){
+    // Only a later submission may reload a previously observed error page.
+    if(p.failedPage!=null&&p.failedPage===e.ebscoError.page&&p.failedStatus===e.ebscoError.status&&!e.challenge&&!e.wrong){
+     const page=p.failedPage
+     if(!await pace())return
+     delete p.failedPage
+     if(await this.exec(row,'ebscoRetry',{page,status:p.failedStatus})){await delay(650);continue}
+    }
+    return ebscoFailure(e.ebscoError)
    }
    if(e.challenge||blocked(c)){
     attempt.provider=row.provider=p.db=actual
@@ -364,6 +402,7 @@ export class Library {
     const elapsed=Date.now()-readerAt
     if(e.viewer&&!openedViewer&&elapsed<30000){
      signal.throwIfAborted()
+     if(!await pace())return
      openedViewer=await this.exec(row,'ebscoViewer')
      if(openedViewer){withoutArticle=0;readerAt=0;await delay(650);continue}
     }
@@ -425,10 +464,13 @@ export class Library {
     if(!await ready())return
     return this.capture(row,p,c,info,e,signal,attempt)
    }
-   if(!await ready())return
+   if(p.db==='ebsco'&&attempt.ebscoRequest){
+    if(!await pace(true))return
+   }else if(!await ready())return
    report('busy','正在读取正文 PDF')
    const bytes=await this.collect(row,signal)
    signal.throwIfAborted()
+   if(p.db==='ebsco'&&bytes?.ebscoError)return ebscoFailure(bytes.ebscoError)
    if(bytes?.access){
     return report('verify','出版商返回网页或访问限制，请在原页确认全文权限后继续')
    }

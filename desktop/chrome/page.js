@@ -223,9 +223,29 @@ export async function inPage(m){
   url=find(/^https:\/\/media\.proquest\.com\/media\/hms\/(PFT|OBJ)\//i)
   e.anchor=!!url
  }else if(db==='ebsco'){
-  url=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/(?:[^?#]*\/)?cds\/retrieve\?/i.test(u))
+  const resource=performance.getEntriesByType('resource').slice().reverse().find(x=>/^https:\/\/(?:[\w.-]+\.)?ebsco(?:host)?\.com\/(?:[^?#]*\/)?cds\/retrieve\?/i.test(x.name))
+  url=resource?.name
   p.hasRecord=matches;e.cds=!!url
   if(m.standalone){
+   // Cross-origin timing may hide the status. Never infer a numeric status
+   // from article text or forward a signed resource URL to the desk.
+   if(resource)e.resourceAt=performance.timeOrigin+resource.startTime
+   const nav=performance.getEntriesByType('navigation')[0]?.responseStatus
+   const status=[401,403,429]
+   if(status.includes(nav))e.ebscoError={source:'页面',status:nav}
+   else if(matches&&status.includes(resource?.responseStatus))e.ebscoError={source:'阅读器',status:resource.responseStatus}
+   else if(!actual&&[document.title,document.querySelector('h1')?.innerText,text.length<300?text:'']
+    .some(s=>/^(?:403\s*[:\-]?\s*)?Forbidden[.!]?$/i.test(s?.trim())))e.ebscoError={source:'页面',status:'Forbidden'}
+   if(m.op==='ebscoRetry'){
+    if(!e.ebscoError||e.ebscoError.status!==m.status||challenge||e.wrong||!m.page||m.page!==performance.timeOrigin)return false
+    location.reload()
+    return true
+   }
+   if(e.ebscoError){
+    e.ebscoError.page=performance.timeOrigin
+    if(m.op==='ebscoViewer')return false
+    if(m.op==='pdf')return {ebscoError:e.ebscoError}
+   }
    // A resolver can land on a record instead of the reader. Only follow a
    // unique visible same-site viewer link from a confirmed record.
    const record=host==='research.ebsco.com'&&location.pathname.match(/\/details?\/([^/]+)\/?$/i)?.[1]
@@ -283,6 +303,20 @@ export async function inPage(m){
   db==='sciencedirect'&&/(^|\.)sciencedirectassets\.com$/.test(target.hostname)))return 0
  try{
   const r=await fetch(target.href,{credentials:db==='ebsco'?'omit':'same-origin',signal:AbortSignal.timeout(26000)})
+  if(m.standalone&&db==='ebsco'){
+   if([401,403,429].includes(r.status)){
+    const error={source:'PDF',status:r.status,page:performance.timeOrigin}
+    if(r.status===401)error.failedAt=performance.now?performance.timeOrigin+performance.now():e.resourceAt
+    if(r.status===429){
+     const value=r.headers.get('retry-after')?.trim()||''
+     const now=Date.now()
+     const until=/^\d+$/.test(value)?now+Number(value)*1000:Date.parse(value)
+     if(Number.isSafeInteger(until)&&until>now&&until<=8640000000000000)error.retryAt=until
+    }
+    return {ebscoError:error}
+   }
+   if(/html/i.test(r.headers.get('content-type')||''))return {ebscoError:{source:'PDF',status:'HTML',http:r.status}}
+  }
   if([401,403,429].includes(r.status)||/html/i.test(r.headers.get('content-type')||''))return -1
   if(!r.ok||!r.body||Number(r.headers.get('content-length'))>300000000)return 0
   const reader=r.body.getReader(),parts=[]

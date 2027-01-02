@@ -1,3 +1,4 @@
+import {ebscoGate} from './ebsco.js'
 import {Warmup} from './warmup.js'
 export const limit=value=>{
  const n=Number(value)
@@ -59,6 +60,9 @@ export function createBatch(signal,library,verify,update,options={}){
  const policy={paused:new Map(),lastFault:new Map(),challenges:new Map()}
  const queue=[],active=new Set(),pending=new Set(),seen=new Set(),manual=new Set()
  const warmup=new Warmup()
+ const ebsco=ebscoGate(library,options,signal,policy.paused)
+ const blocked=row=>policy.paused.has(warmup.routes.get(row))&&
+  (!manual.has(row)||warmup.routes.get(row)==='ebsco'&&ebsco.limited)
  let finish,closed=false,timer,checking=false
  const held=()=>warmup.waiting().filter(g=>!policy.paused.has(g.db))
  function resume(group){
@@ -100,16 +104,25 @@ export function createBatch(signal,library,verify,update,options={}){
  const done=new Promise(resolve=>{finish=resolve})
  const changed=()=>options.changed?.()
  async function process(row){
-  let release
+  let release,usingEbsco=false
   // A user can retry one paper on a paused site. Keep the pause in
   // force for every automatic follow-up, including the rest of this group.
   const paused=manual.delete(row)?new Map():policy.paused
+  if(ebsco.limited)paused.set('ebsco',policy.paused.get('ebsco'))
   const attempt={paused,tabs,admit(db){
    const discovering=queue.some(r=>!warmup.routes.has(r)||warmup.routes.get(r)===db)
-   const accepted=warmup.admit(row,db,discovering)
+   let accepted=warmup.admit(row,db,discovering)
+   if(accepted&&db==='ebsco'&&!usingEbsco){
+    if(ebsco.full)accepted=false
+    else{ebsco.enter();usingEbsco=true}
+   }
    if(!accepted)attempt.deferred=true
    changed()
    return accepted
+  },pauseEbsco:ebsco.pause,async ebscoRequest(pdf){
+   const permit=await ebsco.request(pdf?acquire:null)
+   if(!permit)return policy.paused.get('ebsco')
+   if(pdf)release=permit
   },async beginTransfer(){
    release=await acquire()
    signal.throwIfAborted()
@@ -125,6 +138,7 @@ export function createBatch(signal,library,verify,update,options={}){
    attempt.fault='operation:'+error?.name+':'+error?.message
   }finally{
    release?.()
+   if(usingEbsco)ebsco.leave()
    const page=library.pages.get(row.doi)
    if(page){
     page.protected=signal.aborted||row.state==='verify'||attempt.fault==='manual_save'
@@ -145,14 +159,15 @@ export function createBatch(signal,library,verify,update,options={}){
    let best=Infinity,index=-1
    for(let i=0;i<queue.length;i++){
     const r=queue[i],db=warmup.routes.get(r)
-    const priority=policy.paused.has(db)&&!manual.has(r)?0:warmup.rank(r)
+    if(db==='ebsco'&&ebsco.full&&!blocked(r))continue
+    const priority=blocked(r)?0:warmup.rank(r)
     if(priority<best){best=priority;index=i}
     if(best===0)break
    }
    if(index<0)break
    const [row]=queue.splice(index,1)
    const db=warmup.routes.get(row)
-   if(policy.paused.has(db)&&!manual.has(row)){
+   if(blocked(row)){
     pending.delete(row)
     update(row,'waiting',policy.paused.get(db))
     continue

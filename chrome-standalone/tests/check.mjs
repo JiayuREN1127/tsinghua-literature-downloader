@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.0'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.1'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1442,4 +1442,158 @@ test('Real Alma handoff admits one simultaneous Wiley probe, defers duplicates a
  await batch.done
  assert.equal(batch.active.size,0)
  assert.equal(opened.length,1)
+})
+
+const {ebscoGate,concurrency,interval}=await load('ebsco.js')
+const cds='https://content.ebscohost.com/cds/retrieve?token=private'
+test('EBSCO reports page and reader failures before generic login and DOI checks',async t=>{
+ const {lib,row,run}=delayedArticle(t,'ebsco','Forbidden')
+ document.title='Forbidden'
+ performance.timeOrigin=800
+ let status=0
+ performance.getEntriesByType=type=>type==='navigation'?[{responseStatus:status}]:[]
+ lib.collect=()=>assert.fail('must not fetch a known error')
+ for(const [code,expected] of [[0,'waiting'],[401,'verify'],[403,'waiting'],[429,'waiting']]){
+  status=code
+  performance.timeOrigin++
+  await run()
+  assert.equal(row.state,expected)
+  assert.match(row.note,code?new RegExp('页面 HTTP '+code):/Forbidden.*无法确认/)
+  if(code!==429)assert.doesNotMatch(row.note,/已限流/)
+  assert.equal(await lib.recovered(row),false)
+ }
+ document.title=title
+ document.body.innerText=title+' discusses 429, 403 Forbidden and access control'
+ performance.timeOrigin++
+ performance.getEntriesByType=type=>type==='resource'?[{name:cds,responseStatus:403,startTime:1}]:[]
+ await run()
+ assert.match(row.note,/阅读器 HTTP 403/)
+ assert.doesNotMatch(row.note,/private/)
+ const normal=await inPage({op:'inspect',doi,title,standalone:false})
+ assert.equal(normal[2].ebscoError,undefined)
+ performance.getEntriesByType=type=>type==='resource'?[{name:cds,responseStatus:0,startTime:1}]:[]
+ assert.equal((await inPage({op:'inspect',doi,title,standalone:true}))[2].ebscoError,undefined)
+})
+test('EBSCO PDF status, HTML and Retry-After are distinct and never leak signed links',async t=>{
+ const {lib,row,run}=delayedArticle(t,'ebsco',title)
+ performance.timeOrigin=100
+ performance.getEntriesByType=type=>type==='resource'?[{name:cds,startTime:15}]:[]
+ const old=globalThis.fetch
+ t.after(()=>{globalThis.fetch=old})
+ for(const [status,state] of [[401,'verify'],[403,'waiting'],[429,'waiting'],[200,'waiting']]){
+  globalThis.fetch=async()=>new Response('login',{status,headers:{'Content-Type':'text/html','Retry-After':'90'}})
+  await run()
+  assert.equal(row.state,state)
+  assert.match(row.note,new RegExp('PDF HTTP '+status))
+  assert.doesNotMatch(row.note,/private/)
+  if(status===401)assert.equal(await lib.recovered(row),false)
+  if(status===200)assert.match(row.note,/返回网页/)
+  if(status===429)assert.equal((await lib.collect(row,new AbortController().signal)).ebscoError.retryAt,Date.now()+90000)
+  assert.equal(await inPage({op:'pdf',db:'ebsco',doi,title}),-1)
+ }
+ const retryAt=Date.now()+60000
+ globalThis.fetch=async()=>new Response('',{status:429,headers:{'Retry-After':new Date(retryAt).toUTCString()}})
+ assert.equal((await lib.collect(row,new AbortController().signal)).ebscoError.retryAt,retryAt)
+})
+test('EBSCO slots cover processing and respect both the platform and total cap',async()=>{
+ assert.equal(concurrency(0),1)
+ assert.equal(interval(0),10)
+ for(const [cap,tabs,expected] of [[undefined,5,1],[2,5,2],[5,2,2]]){
+  let active=0,peak=0
+  const {batch,rows}=warmFixture(Array(7).fill('ebsco'),async()=>{
+   peak=Math.max(peak,++active)
+   await new Promise(resolve=>setTimeout(resolve,4))
+   active--
+   return 'verified'
+  },{tabs,ebscoLimit:cap})
+  batch.add(rows)
+  await batch.done
+  assert.equal(peak,expected)
+  assert.ok(rows.every(r=>r.state==='verified'))
+ }
+})
+test('EBSCO spacing covers Alma handoff, viewer and PDF without consuming page timeout',async t=>{
+ const {lib,row,ctl}=delayedArticle(t,'ebsco',title)
+ const page=lib.pages.get(doi)
+ page.db=null
+ const times=[]
+ let viewer=false
+ lib.exec=async(r,op)=>{
+  if(op==='services')return [[{name:'EBSCO',index:0}],{}]
+  if(op==='inspect')return [{host:'research.ebsco.com'},{},{matches:true,viewer:!viewer,cds:viewer}]
+  times.push([op,Date.now()])
+  if(op==='ebscoViewer')viewer=true
+  return true
+ }
+ lib.collect=async()=>{times.push(['pdf',Date.now()]);return new Uint8Array(12)}
+ await runBatch([row],ctl.signal,lib,async r=>{updateRow(r,'verified','ok')},updateRow,{ebscoInterval:60})
+ assert.deepEqual(times,[['select',1000],['ebscoViewer',61000],['pdf',121000]])
+ assert.equal(row.state,'verified')
+ const next=ebscoGate(lib,{ebscoInterval:3},ctl.signal,new Map())
+ await next.request()
+ assert.equal(Date.now(),124000)
+})
+test('EBSCO 429 interrupts spacing, protects later runs and leaves other platforms running',async()=>{
+ const controller=new AbortController(),paused=new Map(),library={}
+ const gate=ebscoGate(library,{},controller.signal,paused)
+ await gate.request()
+ let transfers=0
+ const waiting=gate.request(()=>{transfers++;return ()=>{}})
+ gate.pause(Date.now()+60000)
+ assert.equal(await waiting,false)
+ assert.equal(transfers,0)
+ assert.match(paused.get('ebsco'),/429.*最早/)
+ assert.equal(ebscoGate(library,{},controller.signal,new Map()).limited,true)
+ const {batch,rows,lib}=warmFixture(['ebsco','ebsco','wiley','ebsco'],()=> 'verified')
+ const run=lib.run
+ let hits=0
+ lib.run=async(row,signal,a)=>{
+  if(row.db!=='ebsco')return run(row,signal,a)
+  if(a.paused.has(row.db))return updateRow(row,'waiting',a.paused.get(row.db))
+  if(!a.admit('ebsco'))return
+  hits++
+  updateRow(row,'waiting',a.pauseEbsco())
+  batch.add([rows[3]],{single:true})
+ }
+ batch.add(rows.slice(0,3))
+ await batch.done
+ assert.equal(hits,1)
+ assert.deepEqual(rows.map(r=>r.state),['waiting','waiting','verified','waiting'])
+ assert.ok(rows.filter(r=>r.db==='ebsco').every(r=>r.note.includes('429')))
+})
+test('Stopping a batch interrupts the EBSCO timer immediately',async()=>{
+ const ctl=new AbortController()
+ const gate=ebscoGate({}, {ebscoInterval:60},ctl.signal,new Map())
+ await gate.request()
+ const sleeping=gate.request()
+ ctl.abort()
+ await assert.rejects(sleeping,{name:'AbortError'})
+})
+test('EBSCO throttling persists only timing data across desks and expires for new runs',async t=>{
+ const store=new Map()
+ const previous=globalThis.window
+ t.after(()=>{if(previous===undefined)delete globalThis.window;else globalThis.window=previous})
+ globalThis.window={localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}}
+ const signal=new AbortController().signal
+ const gate=ebscoGate({}, {},signal,new Map())
+ await gate.request()
+ const until=Date.now()+80000
+ gate.pause(until,'PDF')
+ const paused=new Map()
+ assert.equal(ebscoGate({}, {},signal,paused).limited,true)
+ assert.match(paused.get('ebsco'),/429.*最早/)
+ assert.deepEqual([...store.keys()],['tld.ebsco.last','tld.ebsco.retry'])
+ assert.ok([...store.values()].every(v=>/^\d+$/.test(v)))
+ store.set('tld.ebsco.retry',String(Date.now()-10))
+ assert.equal(ebscoGate({}, {},signal,new Map()).limited,false)
+})
+test('A released download permit cannot let two EBSCO requests start together',async()=>{
+ const ctl=new AbortController(),gate=ebscoGate({}, {},ctl.signal,new Map())
+ let givePermit,released=0
+ const pdf=gate.request(()=>new Promise(resolve=>{givePermit=resolve}))
+ await gate.request()
+ givePermit(()=>{released++})
+ await untilWarm(()=>released===1)
+ ctl.abort()
+ await assert.rejects(pdf,{name:'AbortError'})
 })

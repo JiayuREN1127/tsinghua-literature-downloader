@@ -1,3 +1,4 @@
+import {concurrency,interval,intervals} from './ebsco.js'
 import {labels} from './warmup.js'
 import {setupNaming} from './naming.js'
 import {createBatch,retryGroup,limit} from './batch.js'
@@ -12,11 +13,14 @@ const stateNames={pending:'未开始',busy:'进行中',waiting:'需检查',verif
 const key='tld.queue.1'
 const size=20
 const tabLimit=$('tabLimit'),downloadLimit=$('downloadLimit')
-for(const field of [tabLimit,downloadLimit]){
+const ebscoLimit=$('ebscoLimit'),ebscoInterval=$('ebscoInterval')
+const counts=Array.from({length:15},(_,i)=>i+1)
+for(const [field,values,parse] of [[tabLimit,counts,limit],[downloadLimit,counts,limit],
+ [ebscoLimit,counts.slice(0,5),concurrency],[ebscoInterval,intervals,interval]]){
  const setting='tld.'+field.id
- for(let i=1;i<=15;i++)field.add(new Option(String(i),String(i)))
- field.value='5'
- try{field.value=String(limit(localStorage.getItem(setting)))}catch{}
+ for(const i of values)field.add(new Option(String(i),String(i)))
+ field.value=String(parse())
+ try{field.value=String(parse(localStorage.getItem(setting)))}catch{}
  field.onchange=()=>{
   try{localStorage.setItem(setting,field.value)}
   catch{message('当前设置仅本次有效，未能保存到浏览器。')}
@@ -56,7 +60,7 @@ function retries(r){
 }
 function toolbar(visible){
  automatic.setBusy(running)
- tabLimit.disabled=downloadLimit.disabled=$('editNaming').disabled=running
+ tabLimit.disabled=downloadLimit.disabled=ebscoLimit.disabled=ebscoInterval.disabled=$('editNaming').disabled=running
  const selected=rows.filter(r=>r.checked&&canRun(r)).length
  const selectable=visible.filter(canRun)
  const n=selectable.filter(r=>r.checked).length
@@ -101,6 +105,7 @@ function renderWarmup(){
    !session?['未就绪','waiting']:phase==='testing'?['预热中','busy']:['等待下一篇','busy']
   top.append(node('strong','',labels[db]||db),node('span','state '+cls,text))
   card.append(top,node('div','minor','预热 '+(sample?.id||'待选')+' · 已核验 '+verified+' / '+group.rows.size+' 篇'))
+  if(db==='ebsco'&&paused.has(db))card.append(node('div','minor',paused.get(db)))
   if(login){
    const actions=node('div','actions')
    actions.append(button('原页',async()=>{
@@ -272,7 +277,8 @@ async function start(batch,follow=false){
  }
  running=true;controller=new AbortController()
  const {signal}=controller
- session=createBatch(signal,library,verify,update,{tabs:tabLimit.value,downloads:downloadLimit.value,changed:render})
+ session=createBatch(signal,library,verify,update,{tabs:tabLimit.value,downloads:downloadLimit.value,
+  ebscoLimit:ebscoLimit.value,ebscoInterval:ebscoInterval.value,changed:render})
  try{
   session.add(batch,{follow})
   await session.done
