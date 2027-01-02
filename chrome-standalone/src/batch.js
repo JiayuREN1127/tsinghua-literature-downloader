@@ -1,25 +1,49 @@
-import {ebscoGate} from './ebsco.js'
+import {ebscoGate,concurrency} from './ebsco.js'
 import {Warmup} from './warmup.js'
 export const limit=value=>{
  const n=Number(value)
  return Number.isInteger(n)&&n>=1&&n<=15?n:5
 }
 
-// One permit covers acquisition, readback and verification of the same PDF.
-// The next ready article may start as soon as a permit is returned.
-function transfers(count,signal){
+// Reserve both slots atomically. A waiting EBSCO PDF must never tie up
+// the global slot needed by a ready article from another publisher.
+function transfers(count,signal,ebscoSlots){
  const queue=[]
- function release(){
-  if(queue.length)queue.shift()()
-  else count++
+ function pump(){
+  while(count>0){
+   const i=queue.findIndex(r=>!r.ebsco||ebscoSlots>0)
+   if(i<0)return
+   const [request]=queue.splice(i,1)
+   request.stop.removeEventListener('abort',request.cancel)
+   count--
+   let pdf=request.ebsco
+   if(pdf)ebscoSlots--
+   function finishPDF(){
+    if(!pdf)return
+    pdf=false
+    ebscoSlots++
+    pump()
+   }
+   request.resolve({finishPDF,release(){
+    finishPDF()
+    count++
+    pump()
+   }})
+  }
  }
- return async()=>{
-  signal.throwIfAborted()
-  if(count)count--
-  else await new Promise(resolve=>queue.push(resolve))
-  if(signal.aborted){release();signal.throwIfAborted()}
-  return release
- }
+ return (ebscoStop=null)=>new Promise((resolve,reject)=>{
+  const stop=ebscoStop||signal
+  const request={ebsco:!!ebscoStop,stop,resolve,cancel(){
+   const i=queue.indexOf(request)
+   if(i>=0)queue.splice(i,1)
+   if(signal.aborted)reject(signal.reason)
+   else resolve(null) // EBSCO 429, leave other publishers running.
+  }}
+  if(stop.aborted)return request.cancel()
+  stop.addEventListener('abort',request.cancel,{once:true})
+  queue.push(request)
+  pump()
+ })
 }
 
 // Count outcomes in completion order for the provider actually reached.
@@ -57,7 +81,8 @@ export function retryGroup(first,rows){
  return [first,...rows.filter(row=>row!==first&&row.state==='waiting'&&row.doi&&!row.saved_file)]
 }
 export function createBatch(signal,library,verify,update,options={}){
- const tabs=limit(options.tabs),acquire=transfers(limit(options.downloads),signal)
+ const tabs=limit(options.tabs)
+ const acquire=transfers(limit(options.downloads),signal,concurrency(options.ebscoLimit))
  const policy={paused:new Map(),lastFault:new Map(),challenges:new Map()}
  const queue=[],active=new Set(),pending=new Set(),seen=new Set(),manual=new Set()
  const warmup=new Warmup()
@@ -129,7 +154,7 @@ export function createBatch(signal,library,verify,update,options={}){
  const done=new Promise(resolve=>{finish=resolve})
  const changed=()=>options.changed?.()
  async function process(row){
-  let release,usingEbsco=false
+  let transfer
   // A user can retry one paper on a paused site. Keep the pause in
   // force for every automatic follow-up, including the rest of this group.
   const paused=manual.delete(row)?new Map():policy.paused
@@ -138,24 +163,22 @@ export function createBatch(signal,library,verify,update,options={}){
   recoveredPages.delete(row)
   const attempt={paused,tabs,recoveredPage,admit(db){
    const discovering=queue.some(r=>!warmup.routes.has(r)||warmup.routes.get(r)===db)
-   let accepted=warmup.admit(row,db,discovering)
-   if(accepted&&db==='ebsco'&&!usingEbsco){
-    if(ebsco.full)accepted=false
-    else{ebsco.enter();usingEbsco=true}
-   }
+   const accepted=warmup.admit(row,db,discovering)
    if(!accepted)attempt.deferred=true
    changed()
    return accepted
   },pauseEbsco:ebsco.pause,async ebscoRequest(pdf){
    const permit=await ebsco.request(pdf?acquire:null)
    if(!permit)return policy.paused.get('ebsco')
-   if(pdf)release=permit
+   if(pdf)transfer=permit
   },async beginTransfer(){
-   release=await acquire()
+   transfer=await acquire()
    signal.throwIfAborted()
   }}
   try{
    const source=await library.run(row,signal,attempt)
+   // The PDF is now local. Only the global slot covers verification and saving.
+   transfer?.finishPDF()
    signal.throwIfAborted()
    if(source)attempt.fault=await verify(row,source,signal)
   }catch(error){
@@ -164,8 +187,7 @@ export function createBatch(signal,library,verify,update,options={}){
    if(row.state!=='verified')update(row,'waiting',signal.aborted?'已暂停，原页保留':reason)
    attempt.fault='operation:'+error?.name+':'+error?.message
   }finally{
-   release?.()
-   if(usingEbsco)ebsco.leave()
+   transfer?.release()
    const page=library.pages.get(row.doi)
    if(page){
     page.protected=signal.aborted||row.state==='verify'||attempt.fault==='manual_save'||!!page.reader
@@ -190,8 +212,7 @@ export function createBatch(signal,library,verify,update,options={}){
   while(!signal.aborted&&active.size<tabs&&queue.length){
    let best=Infinity,index=-1
    for(let i=0;i<queue.length;i++){
-    const r=queue[i],db=warmup.routes.get(r)
-    if(db==='ebsco'&&ebsco.full&&!blocked(r))continue
+    const r=queue[i]
     const priority=blocked(r)?0:warmup.rank(r)
     if(priority<best){best=priority;index=i}
     if(best===0)break

@@ -30,10 +30,10 @@ function sleep(ms,signal){
 // Only the deadlines are shared, never a DOI, URL or authentication material.
 const clocks=new WeakMap()
 export function ebscoGate(library,options,signal,paused){
- const count=concurrency(options.ebscoLimit),gap=1000*interval(options.ebscoInterval)
+ const gap=1000*interval(options.ebscoInterval)
  const clock=clocks.get(library)||{last:0,retry:0}
  clocks.set(library,clock)
- let active=0,limited=false
+ let limited=false
  const stop=new AbortController()
  const interrupted=AbortSignal.any([signal,stop.signal])
  function read(key){
@@ -70,15 +70,14 @@ export function ebscoGate(library,options,signal,paused){
    if(limited)return false
    const ms=remaining()
    if(ms){await sleep(ms,interrupted);continue}
-   const release=acquire?await acquire():null
+   const permit=acquire?await acquire(interrupted):null
    if(interrupted.aborted||remaining()||read('retry')>Date.now()){
-    release?.()
+    permit?.release()
     continue
    }
    write('last',Date.now())
-   return release||true
+   return permit||true
   }
  }
- return {pause,request,get limited(){return limited},get full(){return active>=count},
-  enter(){active++},leave(){active--}}
+ return {pause,request,get limited(){return limited}}
 }

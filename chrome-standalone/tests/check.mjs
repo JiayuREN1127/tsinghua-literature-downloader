@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.4'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.5'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1605,22 +1605,104 @@ test('EBSCO PDF status, HTML and Retry-After are distinct and never leak signed 
  globalThis.fetch=async()=>new Response('',{status:429,headers:{'Retry-After':new Date(retryAt).toUTCString()}})
  assert.equal((await lib.collect(row,new AbortController().signal)).ebscoError.retryAt,retryAt)
 })
-test('EBSCO slots cover processing and respect both the platform and total cap',async()=>{
+// Advance the request clock independently of the asynchronous PDF reads.
+// Spacing itself is tested below with a fixed simulated clock.
+function spacedRequests(t,step=61000){
+ let now=100000
+ t.mock.method(Date,'now',()=>now+=step)
+}
+test('After warmup EBSCO opens five article tabs with only one concurrent PDF read',async t=>{
+ spacedRequests(t,1050)
+ let index=0,reading=0,peak=0
+ const opened=new Set(),sizes=[]
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4}),
+  create:async()=>({windowId:4,id:++index}),remove:async id=>opened.delete(id)}}
+ const lib=new Library(4,updateRow,io)
+ const rows=Array.from({length:6},(_,i)=>({id:'R'+i,title,doi:doi+i,state:'pending'}))
+ lib.exec=async(row,op)=>{
+  if(op==='services')return [[{name:'EBSCO',index:0}],{}]
+  if(op==='select'){
+   opened.add(lib.pages.get(row.doi).tab)
+   sizes.push(opened.size)
+   return true
+  }
+  if(op==='inspect')return [{host:'research.ebsco.com'},{},{matches:true,reader:true,cds:true}]
+  assert.fail(op)
+ }
+ lib.collect=async()=>{
+  peak=Math.max(peak,++reading)
+  await new Promise(resolve=>setTimeout(resolve,15))
+  reading--
+  return new Uint8Array(20)
+ }
+ await runBatch(rows,AbortSignal.timeout(5000),lib,async row=>{
+  await lib.release(row.doi)
+  updateRow(row,'verified','ok')
+ },updateRow,{ebscoInterval:1})
+ assert.deepEqual(sizes,[1,1,2,3,4,5])
+ assert.equal(peak,1)
+ assert.ok(rows.every(r=>r.state==='verified'))
+})
+test('EBSCO PDF concurrency respects independent tab, global and platform limits',async t=>{
+ spacedRequests(t)
  assert.equal(concurrency(0),1)
  assert.equal(interval(0),10)
- for(const [cap,tabs,expected] of [[undefined,5,1],[2,5,2],[5,2,2]]){
+ for(const [tabs,downloads,ebscoLimit,expected] of [[5,5,1,1],[5,5,2,2],[5,2,5,2],[2,5,5,2],[5,5,5,5]]){
   let active=0,peak=0
-  const {batch,rows}=warmFixture(Array(7).fill('ebsco'),async()=>{
+  const {batch,rows,lib}=warmFixture(Array(7).fill('ebsco'),null,{tabs,downloads,ebscoLimit})
+  lib.run=async(row,signal,a)=>{
+   if(!a.admit('ebsco'))return
+   await a.ebscoRequest(true)
    peak=Math.max(peak,++active)
-   await new Promise(resolve=>setTimeout(resolve,4))
+   await new Promise(resolve=>setImmediate(resolve))
    active--
-   return 'verified'
-  },{tabs,ebscoLimit:cap})
+   return {bytes:1}
+  }
   batch.add(rows)
   await batch.done
   assert.equal(peak,expected)
   assert.ok(rows.every(r=>r.state==='verified'))
  }
+})
+test('An EBSCO wait leaves room for Wiley, and verification holds only the global slot',async t=>{
+ spacedRequests(t)
+ const rows=['A','B','C','W'].map(id=>({id,doi:doi+id}))
+ const reads=[],checks=[],releaseRead=Promise.withResolvers(),releaseCheck=Promise.withResolvers()
+ const lib={pages:new Map(),async run(row,signal,a){
+  if(row.id==='W')await a.beginTransfer()
+  else await a.ebscoRequest(true)
+  reads.push(row.id)
+  if(row.id==='A')await releaseRead.promise
+  return {bytes:1}
+ }}
+ const done=runBatch(rows,AbortSignal.timeout(2000),lib,async row=>{
+  checks.push(row.id)
+  if(row.id==='A'||row.id==='B')await releaseCheck.promise
+  updateRow(row,'verified','ok')
+ },updateRow,{tabs:5,downloads:2,ebscoLimit:1})
+ await untilWarm(()=>checks.includes('W'))
+ assert.deepEqual(reads.slice().sort(),['A','W'])
+ releaseRead.resolve()
+ await untilWarm(()=>checks.includes('B'))
+ assert.ok(!reads.includes('C'))
+ releaseCheck.resolve()
+ await done
+ assert.deepEqual(checks,['W','A','B','C'])
+})
+test('A failed EBSCO read releases both slots and HTTP 429 cancels queued PDF reads',async t=>{
+ spacedRequests(t)
+ const reads=[]
+ const rows=['A','B','C'].map(id=>({id,doi:doi+id}))
+ const lib={pages:new Map(),async run(row,signal,a){
+  const reason=await a.ebscoRequest(true)
+  if(reason)return updateRow(row,'waiting',reason)
+  reads.push(row.id)
+  if(row.id==='A')throw Error('failed read')
+  updateRow(row,'waiting',a.pauseEbsco())
+ }}
+ await runBatch(rows,AbortSignal.timeout(2000),lib,null,updateRow,{downloads:1})
+ assert.deepEqual(reads,['A','B'])
+ assert.match(rows[2].note,/429/)
 })
 test('EBSCO spacing covers Alma handoff, viewer and PDF without consuming page timeout',async t=>{
  const {lib,row,ctl}=delayedArticle(t,'ebsco',title)
@@ -1648,7 +1730,7 @@ test('EBSCO 429 interrupts spacing, protects later runs and leaves other platfor
  const gate=ebscoGate(library,{},controller.signal,paused)
  await gate.request()
  let transfers=0
- const waiting=gate.request(()=>{transfers++;return ()=>{}})
+ const waiting=gate.request(()=>{transfers++;return {release(){}}})
  gate.pause(Date.now()+60000)
  assert.equal(await waiting,false)
  assert.equal(transfers,0)
@@ -1702,7 +1784,7 @@ test('A released download permit cannot let two EBSCO requests start together',a
  let givePermit,released=0
  const pdf=gate.request(()=>new Promise(resolve=>{givePermit=resolve}))
  await gate.request()
- givePermit(()=>{released++})
+ givePermit({release(){released++}})
  await untilWarm(()=>released===1)
  ctl.abort()
  await assert.rejects(pdf,{name:'AbortError'})
