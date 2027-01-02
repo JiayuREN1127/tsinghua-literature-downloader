@@ -55,6 +55,10 @@
  <section id="queue" hidden aria-labelledby="queueTitle">
   <div class="bar top"><div><h2 id="queueTitle">文献清单</h2><p id="summary"></p></div>
   <div class="actions"><button id="clear">新建清单</button><button id="export">导出记录</button><button id="start" class="primary">下载所选</button><button id="stop" hidden>暂停任务</button></div></div>
+  <section id="warmup" aria-labelledby="warmTitle">
+   <div class="bar"><h3 id="warmTitle">数据库预热</h3><span id="warmSummary" class="minor" role="status"></span></div>
+   <div id="warmGroups"></div>
+  </section>
   <div class="tools">
    <div class="actions"><label class="check"><input type="checkbox" id="selectAll">全选筛选结果</label><button id="reset" class="quiet">取消勾选</button></div>
    <div class="actions"><select id="filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="pending">未开始</option><option value="queued">排队中</option><option value="busy">进行中</option><option value="verify">需登录或验证</option><option value="manual">待核验文件</option><option value="waiting">需检查</option><option value="verified">已核验</option></select>
@@ -88,6 +92,8 @@
 <li>自动任务标签页和并发下载默认各 5 篇，可在任务开始前分别设置。下载数受任务标签页数量限制。需登录或验证的页面会保留，队列继续处理其他文献。点「原页」完成验证，回到清单点「继续」。同一平台连续 3 篇需要登录或验证时，本轮暂缓该平台。</li>
 <li>「需检查」行的「继续」会先提交本篇，默认只追加当前筛选结果中的其他可重试文献。使用「仅重试本篇」可单独提交。排队时可点「排到最前」，有空闲名额就开始。</li>
 <li>「文件命名」可选字段并调整顺序。更改只影响新下载的文件，恢复默认命名后，自动下载使用 TLD 编号。</li>
+<li>开始下载后按清华馆藏识别所选文献的数据库，每个平台优先下载一篇，核验通过后独立放行。预热文献计入清单，不会重复下载。</li>
+<li>登录时点「原页」。插件检测到同篇文章可访问后自动续跑一次。若页面未自动返回文章，回到文章页后点「已登录，继续」。点「暂缓」只跳过本轮该平台的剩余任务。</li>
 <li>自动模式适用于 Wiley、ScienceDirect、Nature、PNAS、SpringerLink、Taylor &amp; Francis、Oxford Academic、JSTOR、EBSCO、ProQuest 和 SAGE 易阅通。各平台需要有效的全文权限。</li>
 <li>点击「启用自动下载」。默认跟随 Chrome 下载位置，授权读取同一目录后可自动核验。也可选择下载目录里的 TLD 子文件夹。</li>
 <li>选择「自定义文件夹」并授权读写，即可把 PDF 存到所选位置。出版商原生下载另需授权下载目录中的 TLD 文件夹暂存。插件核对转存结果后仅清理本次暂存文件。切换位置不移动旧文件。</li>

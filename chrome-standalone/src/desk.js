@@ -1,3 +1,4 @@
+import {labels} from './warmup.js'
 import {setupNaming} from './naming.js'
 import {createBatch,retryGroup,limit} from './batch.js'
 import {readInput} from './records.js'
@@ -73,11 +74,49 @@ function toolbar(visible){
  const count=s=>rows.filter(r=>!occupied(r)&&r.state===s).length
  $('summary').textContent='共 '+rows.length+' 篇　排队中 '+(session?.pending.size||0)+'　进行中 '+(session?.active.size??count('busy'))+'　已核验 '+count('verified')+'　需登录或验证 '+count('verify')+'　待核验文件 '+count('manual')+'　需检查 '+count('waiting')
 }
+let lastBatch
+function renderWarmup(){
+ const batch=session||lastBatch
+ const cards=$('warmGroups')
+ cards.replaceChildren()
+ if(!batch){
+  $('warmSummary').textContent='下载所选文献时，每个平台先核验一篇。需要登录时，其他平台继续。'
+  return
+ }
+ const {warmup,paused,seen}=batch
+ const groups=[...warmup.groups.values()]
+ const ready=groups.filter(g=>g.phase==='ready'&&!paused.has(g.db)).length
+ const unknown=seen.size-warmup.routes.size
+ $('warmSummary').textContent=(session?'本轮':'上轮')+'已就绪 '+ready+' / '+groups.length+' 个平台'+
+  (unknown?' · '+unknown+' 篇尚未识别平台':'')
+ for(const group of groups){
+  const {db,sample,phase}=group
+  const verified=[...group.rows].filter(r=>r.state==='verified').length
+  const card=node('div','platform')
+  const top=node('div','bar')
+  const login=phase==='login'&&!paused.has(db)&&!!session
+  const [text,cls]=paused.has(db)?['本轮暂缓','waiting']:
+   phase==='ready'?[verified===group.rows.size?'已完成':'已就绪','verified']:
+   login?[warmup.resumed.has(sample)?'请手动继续':'等待登录或验证','verify']:
+   !session?['未就绪','waiting']:phase==='testing'?['预热中','busy']:['等待下一篇','busy']
+  top.append(node('strong','',labels[db]||db),node('span','state '+cls,text))
+  card.append(top,node('div','minor','预热 '+(sample?.id||'待选')+' · 已核验 '+verified+' / '+group.rows.size+' 篇'))
+  if(login){
+   const actions=node('div','actions')
+   actions.append(button('原页',async()=>{
+    if(!await library.focus(sample.doi))message('原页已关闭或移出，点击「已登录，继续」可重新查询馆藏。')
+   }),button('已登录，继续',()=>batch.resume(group)),button('暂缓',()=>batch.skip(group)))
+   card.append(actions)
+  }
+  cards.append(card)
+ }
+}
 function render(){
  $('entry').hidden=rows.length>0
  $('queue').hidden=!rows.length
  const list=filtered()
  toolbar(list)
+ renderWarmup()
  page=Math.max(0,Math.min(page,Math.ceil(list.length/size)-1))
  const first=page*size
  $('range').textContent=list.length?'第 '+(first+1)+' 至 '+Math.min(first+size,list.length)+' 条，共 '+list.length+' 条':'无匹配结果'
@@ -96,7 +135,9 @@ function render(){
   item.append(node('div','name',r.title||r.doi||'缺少题名'),node('div','sub',[r.journal,r.year,r.doi,r.provider].filter(Boolean).join(' · ')))
   const status=node('div','status')
   const queued=session?.pending.has(r),active=session?.active.has(r)
-  const label=queued?'排队中':active?'进行中':stateNames[r.state]
+  const w=session?.warmup
+  const group=w?.groups.get(w.routes.get(r))
+  const label=queued&&group?.phase==='login'?'等待平台登录':queued?'排队中':active?'进行中':stateNames[r.state]
   status.append(node('span','state '+(queued||active?'busy':r.state),label),node('div','sub',r.note))
   if(r.saved_file)status.append(node('div','sub saved',r.saved_file))
   const actions=node('div','actions')
@@ -236,6 +277,7 @@ async function start(batch,follow=false){
   session.add(batch,{follow})
   await session.done
  }finally{
+  lastBatch={warmup:session.warmup,paused:session.paused,seen:session.seen}
   running=false;controller=null;session=null;persist();render()
   if(signal.aborted)message('任务已暂停。勾选文献后可以继续。')
  }
@@ -280,7 +322,7 @@ $('cancel').onclick=()=>$('replace').close()
 $('confirm').onclick=()=>{
  if(running)return
  $('replace').close();localStorage.removeItem(key);library.pages.clear()
- rows=[];chosen=null;page=0;$('search').value='';$('filter').value='';message('');render()
+ lastBatch=null;rows=[];chosen=null;page=0;$('search').value='';$('filter').value='';message('');render()
 }
 try{
  const saved=JSON.parse(localStorage.getItem(key)||'[]')

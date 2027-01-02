@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.5.0'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.0'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1282,4 +1282,164 @@ test('Continue defaults to the filtered rows and submits the clicked paper first
  const rows=['P001','P002','P003','P004'].map(id=>({id,doi:doi+id,state:'waiting'}))
  const filtered=rows.filter(r=>r.id==='P002'||r.id==='P004')
  assert.deepEqual(retryGroup(rows[3],filtered).map(r=>r.id),['P004','P002'])
+})
+
+function warmFixture(dbs,scenario,options={}){
+ const rows=dbs.map((db,i)=>({db,doi:doi+'-'+i,title,id:'R'+i,state:'pending'}))
+ const ctl=new AbortController(),calls=[]
+ const lib={pages:new Map(),recovered:async()=>false,async run(row,signal,attempt){
+  const db=row.db
+  if(attempt.paused.has(db)){updateRow(row,'waiting',attempt.paused.get(db));return}
+  if(!attempt.admit(db))return
+  attempt.provider=row.provider=db
+  calls.push(row.id)
+  const result=await scenario(row,calls.filter(id=>id===row.id).length)
+  if(result==='verified'){
+   await attempt.beginTransfer()
+   return {bytes:1}
+  }
+  updateRow(row,result,result)
+ }}
+ const batch=createBatch(ctl.signal,lib,async row=>{updateRow(row,'verified','ok')},updateRow,{tabs:3,downloads:2,pollMs:5,...options})
+ return {batch,rows,calls,lib,ctl}
+}
+async function untilWarm(condition){
+ for(let i=0;i<100;i++){
+  if(condition())return
+  await new Promise(resolve=>setTimeout(resolve,4))
+ }
+ assert.fail('warmup did not reach expected state')
+}
+test('One slot discovers other platforms ahead of the rest of the ready site',async()=>{
+ const {batch,rows,calls}=warmFixture(['wiley','wiley','ebsco','sage','ebsco'],()=> 'verified',{tabs:1})
+ batch.add(rows)
+ await batch.done
+ assert.deepEqual(calls.slice(0,3),['R0','R2','R3'])
+ assert.equal(new Set(calls).size,5)
+ assert.equal(calls.length,5)
+ assert.ok(rows.every(r=>r.state==='verified'))
+})
+test('Simultaneous matches wait for one verified PDF, even with live additions',async()=>{
+ let release
+ const blocked=new Promise(resolve=>{release=resolve})
+ const {batch,rows,calls}=warmFixture(['wiley','wiley','sage','wiley','sage'],async r=>{
+  if(r.id==='R0')await blocked
+  return 'verified'
+ })
+ batch.add(rows.slice(0,3))
+ batch.add(rows.slice(3))
+ await untilWarm(()=>rows[4].state==='verified')
+ assert.deepEqual(calls,['R0','R2','R4'])
+ assert.equal(batch.pending.size,2)
+ assert.equal(batch.warmup.groups.get('wiley').phase,'testing')
+ release()
+ await batch.done
+ assert.ok(rows.every(r=>r.state==='verified'))
+ assert.equal(calls.length,5)
+})
+test('A failed paper is replaced, not retried automatically or treated as access',async()=>{
+ const {batch,rows,calls}=warmFixture(['sage','sage','sage'],r=>['manual','waiting','verified'][Number(r.id.slice(1))])
+ batch.add(rows)
+ await batch.done
+ assert.deepEqual(calls,['R0','R1','R2'])
+ assert.equal(batch.warmup.groups.get('sage').sample,rows[2])
+ assert.equal(batch.warmup.groups.get('sage').phase,'ready')
+ assert.equal(rows[0].state,'manual')
+})
+test('A login releases the slot, resumes the same paper once, and only then admits siblings',async()=>{
+ const {batch,rows,lib,calls}=warmFixture(['wiley','wiley','nature','nature'],(r,n)=>r.id==='R0'&&n===1?'verify':'verified')
+ batch.add(rows)
+ await untilWarm(()=>rows[3].state==='verified')
+ assert.deepEqual(calls,['R0','R2','R3'])
+ assert.equal(batch.active.size,0)
+ lib.recovered=async row=>row===rows[0]
+ await batch.done
+ assert.deepEqual(calls,['R0','R2','R3','R0','R1'])
+ assert.equal(batch.warmup.groups.get('wiley').phase,'ready')
+})
+test('Repeated login cannot loop and manual resume can finish the group',async()=>{
+ const {batch,rows,lib,calls}=warmFixture(['ebsco','ebsco'],(r,n)=>r.id==='R0'&&n<3?'verify':'verified')
+ lib.recovered=async()=>true
+ batch.add(rows)
+ await untilWarm(()=>calls.length===2&&!batch.active.size)
+ await new Promise(resolve=>setTimeout(resolve,18))
+ assert.equal(calls.length,2)
+ batch.resume(batch.warmup.groups.get('ebsco'))
+ await batch.done
+ assert.deepEqual(calls,['R0','R0','R0','R1'])
+})
+test('Abort, skip and closing a login tab all release held work without opening another challenge',async()=>{
+ for(const mode of ['abort','skip','missing']){
+  const {batch,rows,calls,lib,ctl}=warmFixture(['wiley','wiley'],()=> 'verify')
+  batch.add(rows)
+  await untilWarm(()=>batch.warmup.waiting().length===1)
+  if(mode==='abort')ctl.abort()
+  if(mode==='skip')batch.skip(batch.warmup.groups.get('wiley'))
+  if(mode==='missing')lib.recovered=async()=> 'missing'
+  await batch.done
+  assert.equal(calls.length,1)
+  assert.equal(batch.pending.size,0)
+  assert.equal(rows[0].state,'verify')
+  assert.equal(rows[1].state,mode==='abort'?'pending':'waiting')
+ }
+})
+test('The existing three-login threshold still applies after a verified warmup',async()=>{
+ const {batch,rows,calls}=warmFixture(Array(6).fill('wiley'),r=>r.id==='R0'?'verified':'verify',{tabs:1})
+ batch.add(rows)
+ await batch.done
+ assert.deepEqual(calls,['R0','R1','R2','R3'])
+ assert.match(rows[4].note,/连续 3 篇/)
+})
+test('Recovery only inspects an owned, matching, accessible article',async()=>{
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4})}}
+ const lib=new Library(4,updateRow,io),row={doi,title}
+ lib.pages.set(doi,{tab:4,db:'wiley'})
+ for(const [host,e,ok] of [
+  ['onlinelibrary.wiley.com',{matches:true,wileyReader:true},true],
+  ['onlinelibrary.wiley.com',{matches:true,login:true},false],
+  ['onlinelibrary.wiley.com',{matches:true,full:true,challenge:true},false],
+  ['onlinelibrary.wiley.com',{matches:false,full:true},false],
+  ['academic.oup.com',{matches:true,full:true},false]
+ ]){
+  lib.exec=async(r,op)=>{assert.equal(op,'inspect');return [{host},{},e]}
+  assert.equal(await lib.recovered(row),ok)
+ }
+ lib.pages.clear()
+ assert.equal(await lib.recovered(row),'missing')
+})
+test('Repeated manual checks of a single login do not count as three different papers',async()=>{
+ const {batch,rows,calls}=warmFixture(['wiley','wiley'],(r,n)=>r.id==='R0'&&n<=3?'verify':'verified')
+ batch.add(rows)
+ for(let i=1;i<=3;i++){
+  await untilWarm(()=>calls.length===i&&!batch.active.size)
+  assert.equal(batch.paused.size,0)
+  batch.resume(batch.warmup.groups.get('wiley'))
+ }
+ await batch.done
+ assert.deepEqual(calls,['R0','R0','R0','R0','R1'])
+})
+test('Real Alma handoff admits one simultaneous Wiley probe, defers duplicates and honours pause',async()=>{
+ let index=0
+ const closed=[],opened=[]
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:4}),
+  create:async()=>({windowId:4,id:++index}),remove:async id=>closed.push(id)}}
+ const lib=new Library(4,updateRow,io)
+ const rows=[1,2,3].map(i=>({id:'R'+i,title,doi:doi+i,state:'pending'}))
+ const ctl=new AbortController()
+ lib.exec=async(row,op)=>{
+  if(op==='services')return [[{name:'Wiley',index:0}],{}]
+  if(op==='select'){opened.push(row.id);return true}
+  if(op==='inspect')return [{host:'onlinelibrary.wiley.com'},{},{challenge:true}]
+  assert.fail(op)
+ }
+ const batch=createBatch(ctl.signal,lib,null,updateRow,{tabs:3})
+ batch.add(rows)
+ await untilWarm(()=>closed.length===2)
+ assert.equal(opened.length,1)
+ assert.equal(lib.pages.size,1)
+ assert.equal(batch.pending.size,2)
+ ctl.abort()
+ await batch.done
+ assert.equal(batch.active.size,0)
+ assert.equal(opened.length,1)
 })

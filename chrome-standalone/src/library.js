@@ -221,17 +221,39 @@ export class Library {
    return page
   }finally{unlock()}
  }
+ // Observe only an owned task page. A login banner disappearing is not
+ // sufficient: require a matched article with positive access evidence.
+ async recovered(row){
+  const p=await this.owned(row.doi)
+  if(!p?.db)return 'missing'
+  const data=await this.exec(row,'inspect')
+  if(!data||this.pages.get(row.doi)!==p)return false
+  const [c,info,e]=data
+  if(!allowed(p.db,c.host,row.doi)||blocked(c)||!e.matches||e.challenge||e.denied||e.wrong)return false
+  if(e.login&&!e.full&&!e.cds&&!e.pnas&&!e.wileyReader)return false
+  return !!(e.full||e.cds||e.wileyReader||info.fullAccess||info.viewPdfLinks?.length||
+   e.nature||e.springer||e.oxford||e.pnas||e.anchor||e.tf||info.pdfUrl)
+ }
  async run(row,signal,attempt={},compareLocal=false){
   const {paused=new Map()}=attempt
   const report=(state,note,fault)=>{
    attempt.fault=fault
    this.report(row,state,note)
   }
+  const before={state:row.state||'pending',note:row.note||'',checked:row.checked}
+  const admit=db=>{
+   row.provider=db
+   if(!attempt.admit||attempt.admit(db))return true
+   report(before.state,before.note)
+   row.checked=before.checked
+   return false
+  }
   let p=await this.owned(row.doi)
   signal.throwIfAborted()
   if(p?.db){
    if(paused.has(p.db))return report(p.protected?'verify':'waiting',paused.get(p.db))
-   attempt.provider=row.provider=p.db
+   if(!admit(p.db))return
+   attempt.provider=p.db
   }
   if(p){
    p.releasable=false
@@ -273,6 +295,11 @@ export class Library {
      }
      if(choice){
       signal.throwIfAborted()
+      if(!admit(choice.db)){
+       // Return this resolver slot to discovery. Do not retain signed links.
+       await this.release(row.doi,signal)
+       return
+      }
       if(!await this.exec(row,'select',{index:choice.index,name:choice.name}))throw Error('馆藏链接已更新，请重新检查')
       attempt.provider=row.provider=p.db=choice.db
       report('busy','确认文章与访问权限')
@@ -292,6 +319,10 @@ export class Library {
    const [c,info,e]=data
    if(!allowed(p.db,c.host,row.doi))return report('waiting','目标平台与馆藏不符，已暂停')
    const actual=providerFor(c.host)
+   if(actual!==p.db){
+    p.db=actual
+    if(!admit(actual))return
+   }
    if(e.challenge||blocked(c)){
     attempt.provider=row.provider=p.db=actual
     return report('verify',gate)

@@ -1,3 +1,4 @@
+import {Warmup} from './warmup.js'
 export const limit=value=>{
  const n=Number(value)
  return Number.isInteger(n)&&n>=1&&n<=15?n:5
@@ -57,7 +58,45 @@ export function createBatch(signal,library,verify,update,options={}){
  const tabs=limit(options.tabs),acquire=transfers(limit(options.downloads),signal)
  const policy={paused:new Map(),lastFault:new Map(),challenges:new Map()}
  const queue=[],active=new Set(),pending=new Set(),seen=new Set(),manual=new Set()
- let finish,closed=false
+ const warmup=new Warmup()
+ let finish,closed=false,timer,checking=false
+ const held=()=>warmup.waiting().filter(g=>!policy.paused.has(g.db))
+ function resume(group){
+  if(closed||signal.aborted||group.phase!=='login'||policy.paused.has(group.db))return
+  const row=group.sample
+  if(active.has(row)||pending.has(row))return
+  group.phase='testing'
+  pending.add(row)
+  queue.unshift(row)
+  pump()
+ }
+ function skip(group){
+  if(closed||signal.aborted||group.phase!=='login')return
+  policy.paused.set(group.db,group.sample.id+' 等待登录，本轮已暂缓该平台')
+  pump()
+ }
+ async function monitor(){
+  timer=null
+  if(closed||signal.aborted)return
+  checking=true
+  try{
+   await Promise.all(held().map(async group=>{
+    const row=group.sample
+    if(warmup.resumed.has(row))return
+    let result
+    try{result=await library.recovered(row)}catch{return}
+    if(closed||signal.aborted||group.phase!=='login'||group.sample!==row)return
+    if(result==='missing'){
+     skip(group)
+     return
+    }
+    if(result===true){
+     warmup.resumed.add(row)
+     resume(group)
+    }
+   }))
+  }finally{checking=false;pump()}
+ }
  const done=new Promise(resolve=>{finish=resolve})
  const changed=()=>options.changed?.()
  async function process(row){
@@ -65,7 +104,13 @@ export function createBatch(signal,library,verify,update,options={}){
   // A user can retry one paper on a paused site. Keep the pause in
   // force for every automatic follow-up, including the rest of this group.
   const paused=manual.delete(row)?new Map():policy.paused
-  const attempt={paused,tabs,async beginTransfer(){
+  const attempt={paused,tabs,admit(db){
+   const discovering=queue.some(r=>!warmup.routes.has(r)||warmup.routes.get(r)===db)
+   const accepted=warmup.admit(row,db,discovering)
+   if(!accepted)attempt.deferred=true
+   changed()
+   return accepted
+  },async beginTransfer(){
    release=await acquire()
    signal.throwIfAborted()
   }}
@@ -86,20 +131,51 @@ export function createBatch(signal,library,verify,update,options={}){
     page.releasable=!page.protected
    }
   }
-  if(!signal.aborted)record(row,attempt,policy)
+  if(signal.aborted)return
+  if(attempt.deferred)return true
+  warmup.complete(row)
+  // A warmup may revisit the same login. The three-paper rule applies
+  // only after a successful probe and never counts those revisits.
+  if(row.state==='verify'&&warmup.groups.get(warmup.routes.get(row))?.phase==='login')return
+  record(row,attempt,policy)
  }
  function pump(){
+  if(closed)return
   while(!signal.aborted&&active.size<tabs&&queue.length){
-   const row=queue.shift()
+   let best=Infinity,index=-1
+   for(let i=0;i<queue.length;i++){
+    const r=queue[i],db=warmup.routes.get(r)
+    const priority=policy.paused.has(db)&&!manual.has(r)?0:warmup.rank(r)
+    if(priority<best){best=priority;index=i}
+    if(best===0)break
+   }
+   if(index<0)break
+   const [row]=queue.splice(index,1)
+   const db=warmup.routes.get(row)
+   if(policy.paused.has(db)&&!manual.has(row)){
+    pending.delete(row)
+    update(row,'waiting',policy.paused.get(db))
+    continue
+   }
    pending.delete(row)
    if(!row.doi||row.state==='verified')continue
    active.add(row)
-   process(row).finally(()=>{
+   process(row).then(deferred=>{
     active.delete(row)
+    if(deferred&&!signal.aborted){
+     pending.add(row)
+     queue.push(row)
+    }
     pump()
    })
   }
-  if(!active.size){
+  const waiting=signal.aborted?[]:held()
+  if(!timer&&!checking&&waiting.some(g=>!warmup.resumed.has(g.sample))){
+   timer=setTimeout(monitor,options.pollMs??2500)
+  }
+  if(!active.size&&!waiting.length){
+   clearTimeout(timer)
+   signal.removeEventListener('abort',pump)
    closed=true
    pending.clear()
    queue.length=0
@@ -113,6 +189,8 @@ export function createBatch(signal,library,verify,update,options={}){
   for(const [i,row] of rows.entries()){
    if(!row.doi||row.state==='verified'||active.has(row)||pending.has(row))continue
    if(follow&&i>0&&seen.has(row))continue
+   const group=warmup.groups.get(warmup.routes.get(row))
+   if(group?.phase==='login'&&group.sample===row)group.phase='testing'
    if(single&&i===0)manual.add(row)
    seen.add(row)
    pending.add(row)
@@ -129,7 +207,8 @@ export function createBatch(signal,library,verify,update,options={}){
   queue.unshift(row)
   changed()
  }
- return {add,done,pending,active,seen,prioritize}
+ signal.addEventListener('abort',pump,{once:true})
+ return {add,done,pending,active,seen,prioritize,warmup,paused:policy.paused,resume,skip}
 }
 export function runBatch(rows,signal,library,verify,update,options={}){
  const session=createBatch(signal,library,verify,update,options)

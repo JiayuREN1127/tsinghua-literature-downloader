@@ -70,3 +70,12 @@ dialog::backdrop{background:#191a3333}dialog ol{padding-left:20px}dialog li{marg
 #naming .example{margin-top:14px;padding:10px 14px;background:var(--tint);border-radius:8px;color:var(--purple);font-size:13px}
 #namePreview{display:block;overflow-wrap:anywhere;font-size:14px;font-weight:550}
 #resetNaming{margin-right:auto}
+
+#warmup{background:white;border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:18px}
+#warmTitle{font-size:15px;margin:0}
+#warmGroups:not(:empty){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(238px,100%),1fr));gap:10px;margin-top:12px}
+.platform{border:1px solid var(--line);padding:10px 12px;border-radius:9px;min-width:0}
+.platform .bar{gap:6px}
+.platform .minor{margin-top:5px}
+.platform .actions{margin-top:8px;gap:5px}
+.platform button{font-size:12px;min-height:28px;padding:3px 8px}
