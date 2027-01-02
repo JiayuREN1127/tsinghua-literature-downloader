@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 const root=fileURLToPath(new URL('../',import.meta.url))
-const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.1'))
+const dir=path.resolve(process.argv[2]||path.join(root,'dist/TLD-Chrome-1.6.2'))
 const load=f=>import(pathToFileURL(path.join(dir,f)))
 const {Library,holdings,allowed,safePaper}=await load('library.js')
 const {checkPDF,csvReport}=await load('files.js')
@@ -1596,4 +1596,166 @@ test('A released download permit cannot let two EBSCO requests start together',a
  await untilWarm(()=>released===1)
  ctl.abort()
  await assert.rejects(pdf,{name:'AbortError'})
+})
+
+// Reproduce a public warmup followed by two subscription articles.
+function pnasReader(t){
+ const row={doi:'10.1073/pnas.2620272123',title}
+ const host='www.pnas.org',origin='https://'+host
+ const pdf=origin+'/doi/pdf/'+row.doi
+ const prior={location:globalThis.location,document:globalThis.document,fetch:globalThis.fetch,performance:globalThis.performance}
+ t.after(()=>Object.assign(globalThis,prior))
+ globalThis.location=new URL(origin+'/doi/'+row.doi)
+ globalThis.performance={timeOrigin:12345}
+ globalThis.document={title,links:[],body:{innerText:''},
+  querySelector:q=>q.includes('citation_doi')?{content:row.doi}:q.includes('citation_pdf_url')?{content:pdf}:null}
+ const link={href:pdf,getClientRects:()=>[{}]}
+ const io={tabs:{onRemoved:event(),onDetached:event(),get:async()=>({windowId:2})},
+  scripting:{executeScript:async({func,args})=>[{result:await func(...args)}]}}
+ const lib=new Library(2,updateRow,io)
+ lib.pages.set(row.doi,{tab:22,db:'pnas'})
+ const call=(op,standalone=true)=>inPage({...row,op,db:'pnas',standalone})
+ const inspect=async()=> (await call('inspect'))[2]
+ return {lib,row,call,inspect,link,pdf,offer:'Get full access to this article',grant:'Access provided by Tsinghua University'}
+}
+test('PNAS distinguishes a full-access badge and an institutional PDF from a generic sales offer',async t=>{
+ const {call,inspect,grant,offer,link,pdf}=pnasReader(t)
+ document.body.innerText=grant+'\nFull access\n'+offer
+ assert.equal((await inspect()).pnas,true)
+ assert.equal((await inspect()).login,false)
+ assert.equal((await call('inspect',false))[2].pnas,false)
+ document.body.innerText=grant+'\n'+offer
+ assert.equal((await inspect()).pnas,false)
+ document.links=[link]
+ assert.equal((await inspect()).pnas,true)
+ let calls=0
+ globalThis.fetch=async (url,options)=>{
+  assert.equal(url,pdf)
+  assert.equal(options.credentials,'same-origin')
+  calls++
+  return new Response('%PDF-test')
+ }
+ assert.equal(await call('pdf'),9)
+ await call('clear')
+ assert.equal(calls,1)
+})
+test('PNAS rejects unrelated, hidden or supplemental links and respects challenge and DOI checks',async t=>{
+ const {call,inspect,grant,offer,link,pdf}=pnasReader(t)
+ document.body.innerText=grant+'\n'+offer
+ for(const bad of [{href:pdf+'2'},{href:pdf.replace('/pdf/','/suppl/')},{href:pdf.replace('www.pnas.org','example.org')},
+   {getClientRects:()=>[]},{checkVisibility:()=>false},{getAttribute:()=> 'true'}]){
+  document.links=[{...link,...bad}]
+  assert.equal((await inspect()).pnas,false)
+  assert.equal(await call('pdf'),0)
+ }
+ document.links=[link]
+ for(const body of ['Tsinghua University\n'+offer,'Access through Tsinghua University\n'+offer,offer,grant+'\nFull access\nAccess denied',grant+'\nVerify you are human']){
+  document.body.innerText=body
+  assert.equal((await inspect()).pnas,false)
+  assert.equal(await call('pdf'),0)
+ }
+ document.body.innerText=grant+'\nFull access'
+ document.querySelector=()=>({content:'10.1073/pnas.0000000000'})
+ assert.equal((await inspect()).wrong,true)
+ assert.equal(await call('pdf'),0)
+})
+test('PNAS recovery needs new evidence after an HTML response and never polls the PDF',async t=>{
+ const {lib,row,link,offer,grant}=pnasReader(t)
+ document.body.innerText=offer
+ assert.equal(await lib.recovered(row),false)
+ document.body.innerText=title
+ assert.equal(await lib.recovered(row),false)
+ document.links=[link]
+ document.body.innerText=grant+'\n'+offer
+ assert.equal(await lib.recovered(row),true)
+ let reads=0
+ globalThis.fetch=async()=>{reads++;return new Response('<html>login</html>',{headers:{'Content-Type':'text/html'}})}
+ await lib.run(row,new AbortController().signal)
+ assert.equal(row.state,'verify')
+ assert.match(row.note,/PDF 请求返回网页/)
+ assert.equal(await lib.recovered(row),false)
+ document.body.innerText+='\nFull access'
+ assert.equal(await lib.recovered(row),true)
+ document.body.innerText=grant+'\n'+offer
+ performance.timeOrigin++
+ assert.equal(await lib.recovered(row),true)
+ assert.equal(reads,1)
+})
+function pnasQueue(scenario,options={}){
+ const x=warmFixture(['pnas','pnas','pnas','wiley','pnas'],scenario,{tabs:1,pnasWatchMs:1000,...options})
+ for(const [index,r] of x.rows.entries())if(r.db==='pnas')x.lib.pages.set(r.doi,{db:'pnas',tab:index+1})
+ return x
+}
+test('Two post-warmup PNAS logins release the slot and recover independently even after other tasks finish',async()=>{
+ const {lib,rows,calls,batch}=pnasQueue((r,n)=>['R1','R2'].includes(r.id)&&n===1?'verify':'verified')
+ batch.add(rows)
+ await untilWarm(()=>batch.watching.size===2&&rows[4].state==='verified'&&!batch.active.size)
+ assert.equal(rows[3].state,'verified')
+ assert.equal(batch.warmup.groups.get('pnas').phase,'ready')
+ assert.ok(lib.pages.get(rows[1].doi).protected)
+ lib.recovered=async r=>r===rows[2]
+ await untilWarm(()=>rows[2].state==='verified')
+ assert.equal(batch.watching.size,1)
+ lib.recovered=async()=>true
+ await batch.done
+ assert.ok(rows.every(r=>r.state==='verified'))
+ assert.deepEqual(calls.slice(-2),['R2','R1'])
+ assert.equal(calls.length,7)
+})
+test('An automatic PNAS retry cannot loop or count twice toward the three-paper pause',async()=>{
+ const {lib,rows,calls,batch}=pnasQueue(r=>r.id==='R0'?'verified':'verify')
+ lib.recovered=async()=>true
+ batch.add(rows.slice(0,3))
+ await batch.done
+ assert.equal(batch.paused.size,0)
+ assert.equal(calls.filter(id=>id==='R1').length,2)
+ assert.equal(calls.filter(id=>id==='R2').length,2)
+ assert.equal(batch.watching.size,0)
+})
+test('PNAS watchers end on cancellation, opt-out, timeout or loss of the original tab',async()=>{
+ for(const mode of ['stop','abort','timeout','removed','replaced']){
+  const {lib,rows,calls,batch,ctl}=pnasQueue(r=>r.id==='R1'?'verify':'verified',mode==='timeout'?{pnasWatchMs:15}:{})
+  batch.add(rows.slice(0,2))
+  await untilWarm(()=>batch.watching.size===1)
+  if(mode==='stop')batch.stopWatching()
+  if(mode==='abort')ctl.abort()
+  if(mode==='removed')lib.recovered=async()=> 'missing'
+  if(mode==='replaced'){
+   lib.pages.set(rows[1].doi,{tab:1234,db:'pnas'})
+   lib.recovered=async()=>true
+  }
+  await batch.done
+  assert.equal(rows[1].state,'verify')
+  assert.equal(batch.watching.size,0)
+  assert.deepEqual(calls,['R0','R1'])
+ }
+})
+test('Manual PNAS continuation supersedes an in-flight access check',async()=>{
+ const {lib,rows,calls,batch}=pnasQueue((r,n)=>r.id==='R1'&&n===1?'verify':'verified')
+ let release
+ lib.recovered=async()=>new Promise(resolve=>{release=resolve})
+ batch.add(rows.slice(0,2))
+ await untilWarm(()=>!!release)
+ assert.equal(batch.add([rows[1]],{single:true}),1)
+ release(true)
+ await batch.done
+ assert.deepEqual(calls,['R0','R1','R1'])
+ assert.equal(rows[1].state,'verified')
+})
+test('Three distinct PNAS login prompts still pause the site and clear all automatic checks',async()=>{
+ const {rows,batch}=pnasQueue(r=>r.id==='R0'||r.db==='wiley'?'verified':'verify')
+ batch.add(rows)
+ await batch.done
+ assert.match(batch.paused.get('pnas'),/连续 3 篇/)
+ assert.equal(batch.watching.size,0)
+ assert.equal(rows[3].state,'verified')
+})
+test('A queued PNAS recovery cannot reopen a closed tab through Alma',async t=>{
+ const {lib,row}=pnasReader(t)
+ const recoveredPage=lib.pages.get(row.doi)
+ lib.pages.clear()
+ lib.createPage=()=>assert.fail('must not reopen a closed page')
+ await lib.run(row,new AbortController().signal,{recoveredPage})
+ assert.equal(row.state,'verify')
+ assert.match(row.note,/已关闭或移出/)
 })

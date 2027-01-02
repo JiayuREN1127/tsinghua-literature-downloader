@@ -31,6 +31,7 @@ function record(row,attempt,policy){
  if(row.state==='verify'){
   lastFault.delete(provider)
   const ids=challenges.get(provider)||[]
+  if(provider==='pnas'&&ids.includes(row.id))return
   ids.push(row.id)
   challenges.set(provider,ids)
   if(ids.length===3)paused.set(provider,ids.join('、')+' 连续 3 篇需要登录或验证，本轮暂缓此平台')
@@ -64,6 +65,29 @@ export function createBatch(signal,library,verify,update,options={}){
  const blocked=row=>policy.paused.has(warmup.routes.get(row))&&
   (!manual.has(row)||warmup.routes.get(row)==='ebsco'&&ebsco.limited)
  let finish,closed=false,timer,checking=false
+ // Later PNAS papers can require institutional access even after an open
+ // article passed warmup. Watch those pages without occupying a task slot.
+ const watching=new Map(),recoveredPages=new Map()
+ function stopWatching(){
+  watching.clear()
+  pump()
+ }
+ async function checkPnas(row,watch){
+  let result
+  try{result=await library.recovered(row)}catch{return}
+  if(closed||signal.aborted||watching.get(row)!==watch)return
+  if(result==='missing'||library.pages.get(row.doi)!==watch.page||row.state!=='verify'||
+     policy.paused.has('pnas')||Date.now()>=watch.until){
+   watching.delete(row)
+   return
+  }
+  if(result!==true||active.has(row)||pending.has(row))return
+  watching.delete(row)
+  warmup.resumed.add(row)
+  recoveredPages.set(row,watch.page)
+  pending.add(row)
+  queue.unshift(row)
+ }
  const held=()=>warmup.waiting().filter(g=>!policy.paused.has(g.db))
  function resume(group){
   if(closed||signal.aborted||group.phase!=='login'||policy.paused.has(group.db))return
@@ -84,7 +108,8 @@ export function createBatch(signal,library,verify,update,options={}){
   if(closed||signal.aborted)return
   checking=true
   try{
-   await Promise.all(held().map(async group=>{
+   const later=[...watching].map(([row,watch])=>checkPnas(row,watch))
+   await Promise.all([...later,...held().map(async group=>{
     const row=group.sample
     if(warmup.resumed.has(row))return
     let result
@@ -98,7 +123,7 @@ export function createBatch(signal,library,verify,update,options={}){
      warmup.resumed.add(row)
      resume(group)
     }
-   }))
+   })])
   }finally{checking=false;pump()}
  }
  const done=new Promise(resolve=>{finish=resolve})
@@ -109,7 +134,9 @@ export function createBatch(signal,library,verify,update,options={}){
   // force for every automatic follow-up, including the rest of this group.
   const paused=manual.delete(row)?new Map():policy.paused
   if(ebsco.limited)paused.set('ebsco',policy.paused.get('ebsco'))
-  const attempt={paused,tabs,admit(db){
+  const recoveredPage=recoveredPages.get(row)
+  recoveredPages.delete(row)
+  const attempt={paused,tabs,recoveredPage,admit(db){
    const discovering=queue.some(r=>!warmup.routes.has(r)||warmup.routes.get(r)===db)
    let accepted=warmup.admit(row,db,discovering)
    if(accepted&&db==='ebsco'&&!usingEbsco){
@@ -152,6 +179,11 @@ export function createBatch(signal,library,verify,update,options={}){
   // only after a successful probe and never counts those revisits.
   if(row.state==='verify'&&warmup.groups.get(warmup.routes.get(row))?.phase==='login')return
   record(row,attempt,policy)
+  if(attempt.provider==='pnas'&&row.state==='verify'&&!warmup.resumed.has(row)&&
+     warmup.groups.get('pnas')?.phase==='ready'&&!policy.paused.has('pnas')){
+   const page=library.pages.get(row.doi)
+   if(page?.db==='pnas')watching.set(row,{page,until:Date.now()+(options.pnasWatchMs??600000)})
+  }
  }
  function pump(){
   if(closed)return
@@ -185,10 +217,13 @@ export function createBatch(signal,library,verify,update,options={}){
    })
   }
   const waiting=signal.aborted?[]:held()
-  if(!timer&&!checking&&waiting.some(g=>!warmup.resumed.has(g.sample))){
+  for(const [row,watch] of watching){
+   if(signal.aborted||policy.paused.has('pnas')||Date.now()>=watch.until)watching.delete(row)
+  }
+  if(!timer&&!checking&&(watching.size||waiting.some(g=>!warmup.resumed.has(g.sample)))){
    timer=setTimeout(monitor,options.pollMs??2500)
   }
-  if(!active.size&&!waiting.length){
+  if(!active.size&&!waiting.length&&!watching.size){
    clearTimeout(timer)
    signal.removeEventListener('abort',pump)
    closed=true
@@ -206,6 +241,7 @@ export function createBatch(signal,library,verify,update,options={}){
    if(follow&&i>0&&seen.has(row))continue
    const group=warmup.groups.get(warmup.routes.get(row))
    if(group?.phase==='login'&&group.sample===row)group.phase='testing'
+   watching.delete(row)
    if(single&&i===0)manual.add(row)
    seen.add(row)
    pending.add(row)
@@ -223,7 +259,7 @@ export function createBatch(signal,library,verify,update,options={}){
   changed()
  }
  signal.addEventListener('abort',pump,{once:true})
- return {add,done,pending,active,seen,prioritize,warmup,paused:policy.paused,resume,skip}
+ return {add,done,pending,active,seen,prioritize,warmup,paused:policy.paused,resume,skip,watching,stopWatching}
 }
 export function runBatch(rows,signal,library,verify,update,options={}){
  const session=createBatch(signal,library,verify,update,options)

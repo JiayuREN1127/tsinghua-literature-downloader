@@ -105,6 +105,11 @@ function renderWarmup(){
    !session?['未就绪','waiting']:phase==='testing'?['预热中','busy']:['等待下一篇','busy']
   top.append(node('strong','',labels[db]||db),node('span','state '+cls,text))
   card.append(top,node('div','minor','预热 '+(sample?.id||'待选')+' · 已核验 '+verified+' / '+group.rows.size+' 篇'))
+  if(db==='pnas'&&session?.watching.size){
+   const ids=[...session.watching.keys()].map(r=>r.id).join('、')
+   card.append(node('div','minor',ids+' · 正在检查登录后的全文权限，每篇最多 10 分钟'),
+    button('停止自动检查',()=>batch.stopWatching()))
+  }
   if(db==='ebsco'&&paused.has(db))card.append(node('div','minor',paused.get(db)))
   if(login){
    const actions=node('div','actions')
@@ -142,8 +147,9 @@ function render(){
   const queued=session?.pending.has(r),active=session?.active.has(r)
   const w=session?.warmup
   const group=w?.groups.get(w.routes.get(r))
-  const label=queued&&group?.phase==='login'?'等待平台登录':queued?'排队中':active?'进行中':stateNames[r.state]
-  status.append(node('span','state '+(queued||active?'busy':r.state),label),node('div','sub',r.note))
+  const label=session?.watching.has(r)?'等待 PNAS 登录':queued&&group?.phase==='login'?'等待平台登录':queued?'排队中':active?'进行中':stateNames[r.state]
+  const note=session?.watching.has(r)?r.note+'。确认全文入口后自动继续一次。':r.note
+  status.append(node('span','state '+(queued||active?'busy':r.state),label),node('div','sub',note))
   if(r.saved_file)status.append(node('div','sub saved',r.saved_file))
   const actions=node('div','actions')
   if(library.pages.has(r.doi))actions.append(button('原页',async()=>{

@@ -191,12 +191,29 @@ export async function inPage(m){
   if(paywall){e.login=true;e.full=false}
   const path='/doi/pdf/'+doi
   const link=links.find(a=>{
-   try{const u=new URL(a.href);return u.origin===origin&&decodeURIComponent(u.pathname).toLowerCase()===path}catch{return false}
+   try{
+    const u=new URL(a.href)
+    if(u.origin!==origin||decodeURIComponent(u.pathname).toLowerCase()!==path)return false
+    if(!m.standalone)return true
+    return !u.username&&!u.password&&a.getClientRects().length&&!a.closest?.('[hidden],[inert],[aria-hidden="true"]')&&
+     a.getAttribute?.('aria-disabled')!=='true'&&a.checkVisibility?.({visibilityProperty:true,opacityProperty:true})!==false
+   }catch{return false}
   })
   const exact=actual===doi||decodeURIComponent(location.pathname).toLowerCase().endsWith('/'+doi)
   if(exact&&/^10\.1073\/pnas\.[\da-z.-]+$/i.test(doi)&&matches){
    url=origin+'/doi/pdf/'+escaped
-   e.pnas=!paywall&&(!!link||!!meta('citation_pdf_url')||e.full||!!actual)
+   if(m.standalone){
+    // A generic offer may coexist with the signed-in article. A DOI, an
+    // affiliation or a citation URL by itself is not proof of access.
+    const institution=/(?:access (?:provided|granted) by|brought to you by)\s*:?\s*(?:tsinghua university|清华大学)/i.test(text)
+    const badge=/(?:^|[\n|•])\s*(?:full access|open access|free access|free full text)\s*(?:$|[\n|•])/i.test(head)
+    const visible=!!link
+    e.pnasDocument=performance.timeOrigin
+    e.pnasEvidence=(institution?1:0)|(badge?2:0)|(visible?4:0)
+    e.full=badge&&(!paywall||institution||visible)||institution&&visible
+    e.pnas=!challenge&&!e.denied&&(e.full||!paywall&&!e.login&&(visible||!!meta('citation_pdf_url')||!!actual||institution))
+    if(e.pnas)e.login=false
+   }else e.pnas=!paywall&&(!!link||!!meta('citation_pdf_url')||e.full||!!actual)
   }
  }else if(db==='nature'){
   const path='/articles/'+doi.split('/')[1]

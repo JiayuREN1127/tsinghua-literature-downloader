@@ -232,6 +232,12 @@ export class Library {
   if(!data||this.pages.get(row.doi)!==p)return false
   const [c,info,e]=data
   if(e.ebscoError||!allowed(p.db,c.host,row.doi)||blocked(c)||!e.matches||e.challenge||e.denied||e.wrong)return false
+  if(p.db==='pnas'){
+   const failed=p.pnasRejected
+   // Do not retry a rejected PDF solely because its old link is still present.
+   return !!(e.pnas&&e.pnasEvidence&&(!failed||failed.document!==e.pnasDocument||
+    (e.pnasEvidence&~failed.evidence)))
+  }
   if(p.authFailedAt!=null&&e.resourceAt<=p.authFailedAt)return false
   if(e.login&&!e.full&&!e.cds&&!e.pnas&&!e.wileyReader)return false
   return !!(e.full||e.cds||e.wileyReader||info.fullAccess||info.viewPdfLinks?.length||
@@ -253,6 +259,7 @@ export class Library {
   }
   let p=await this.owned(row.doi)
   signal.throwIfAborted()
+  if(attempt.recoveredPage&&p!==attempt.recoveredPage)return report('verify','PNAS 原页已关闭或移出，点击继续可重新查询馆藏')
   if(p?.db){
    if(paused.has(p.db))return report(p.protected?'verify':'waiting',paused.get(p.db))
    if(!admit(p.db))return
@@ -449,7 +456,7 @@ export class Library {
    }
    if(compareLocal)return report('manual','官网未提供与题录匹配的文章正文，文件保留待核验')
    if(p.db==='pnas'&&e.login&&!e.pnas){
-    return report('verify','PNAS 未显示全文权限，请在原页通过 institution 登录后继续')
+    return report('verify','PNAS 尚未确认本篇全文权限，请在原页检查机构登录和 PDF 入口')
    }
    if(e.login&&!e.full&&!e.nature&&!e.springer&&!e.oxford&&!e.pnas&&!(p.db==='ebsco'&&e.cds))return report('verify',gate)
    signal.throwIfAborted()
@@ -472,6 +479,10 @@ export class Library {
    signal.throwIfAborted()
    if(p.db==='ebsco'&&bytes?.ebscoError)return ebscoFailure(bytes.ebscoError)
    if(bytes?.access){
+    if(p.db==='pnas'){
+     p.pnasRejected={document:e.pnasDocument,evidence:e.pnasEvidence}
+     return report('verify','PNAS 的 PDF 请求返回网页或访问限制，请在原页确认机构权限')
+    }
     return report('verify','出版商返回网页或访问限制，请在原页确认全文权限后继续')
    }
    if(bytes)return {bytes,excerpt:e.natureExcerpt}
